@@ -98,7 +98,15 @@ public class ChessActivity extends com.fmorea.syncthing.activities.SyncthingActi
         transport.startServer();
         // Trigger an immediate load to ensure the controller gets the state
         transport.triggerLoad();
-        controller.notifyUI();
+        
+        // CHECK IF ROLES NEED INITIALIZATION
+        new Handler().postDelayed(() -> {
+            if (controller.getGameLogic().getCreatorId().isEmpty()) {
+                showColorSelectionDialog();
+            } else {
+                controller.notifyUI();
+            }
+        }, 500);
 
         if (initialFile != null) {
             Toast.makeText(this, "Caricato: " + initialFile.getName(), Toast.LENGTH_SHORT).show();
@@ -396,8 +404,53 @@ public class ChessActivity extends com.fmorea.syncthing.activities.SyncthingActi
         }
     }
 
+    private void showColorSelectionDialog() {
+        String localId = controller.getLocalDeviceId();
+        if (localId == null || localId.isEmpty()) {
+            new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(this::showColorSelectionDialog, 500);
+            return;
+        }
+        
+        new android.app.AlertDialog.Builder(this)
+            .setTitle("Nuova Partita")
+            .setMessage("Scegli il tuo colore")
+            .setPositiveButton("Bianco", (dialog, which) -> {
+                controller.initializeRoles(localId, true);
+                updatePlayerNames();
+            })
+            .setNegativeButton("Nero", (dialog, which) -> {
+                controller.initializeRoles(localId, false);
+                updatePlayerNames();
+            })
+            .setCancelable(false)
+            .show();
+    }
+
+    private void updatePlayerNames() {
+        GameLogic logic = controller.getGameLogic();
+        String localId = controller.getLocalDeviceId();
+        if (localId.isEmpty()) return;
+        
+        String whiteId = logic.getWhitePlayerId();
+        String blackId = logic.getBlackPlayerId();
+
+        if (localId.equals(whiteId)) {
+            binding.playerName.setText(getDeviceDisplayName(whiteId) + " (Bianco/Tu)");
+            binding.opponentName.setText(blackId.isEmpty() ? "In attesa..." : getDeviceDisplayName(blackId) + " (Nero)");
+            model.setBlackPointOfView(false);
+        } else if (localId.equals(blackId)) {
+            binding.playerName.setText(getDeviceDisplayName(blackId) + " (Nero/Tu)");
+            binding.opponentName.setText(whiteId.isEmpty() ? "In attesa..." : getDeviceDisplayName(whiteId) + " (Bianco)");
+            model.setBlackPointOfView(true);
+        } else {
+            binding.playerName.setText(whiteId.isEmpty() ? "Bianco: Libero" : getDeviceDisplayName(whiteId) + " (Bianco)");
+            binding.opponentName.setText(blackId.isEmpty() ? "Nero: Libero" : getDeviceDisplayName(blackId) + " (Nero)");
+            Toast.makeText(this, "MODALITÀ SPETTATORE", Toast.LENGTH_LONG).show();
+        }
+    }
+
     @Override
-    public void onAccuracyChanged(Sensor sensor, int accuracy) {}
+    public void onAccuracyChanged(android.hardware.Sensor sensor, int accuracy) {}
 
     @Override
     public void refreshBoard() {
@@ -406,8 +459,15 @@ public class ChessActivity extends com.fmorea.syncthing.activities.SyncthingActi
 
     @Override
     public void updateStatus(int mode, boolean isChecked, boolean whitesTurn, Movement lastMove, int lastMoveCount) {
+        updatePlayerNames();
+        
         String turn = whitesTurn ? getString(R.string.white_turn) : getString(R.string.black_turn);
         if (isChecked) turn += getString(R.string.check_label);
+        
+        if (controller.isObserver()) {
+            turn = "[SPETTATORE] " + turn;
+        }
+
         binding.textView3.setText(turn);
 
         // Highlight active player based on POV (simplified assumption: Me is bottom, Opponent is top)

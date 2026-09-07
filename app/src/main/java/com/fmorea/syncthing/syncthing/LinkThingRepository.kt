@@ -299,13 +299,15 @@ class LinkThingRepository(
         }
     }
 
-    fun sendAttachment(uri: android.net.Uri) {
+    fun sendAttachment(uri: android.net.Uri, recipientId: String? = null) {
         scope.launch {
             val id = getLocalDeviceId()
             if (id.isBlank()) return@launch
             val timestamp = getUniqueTimestamp()
             val originalName = getFileName(uri) ?: "file_${timestamp}"
-            val file = File(rootDir, "${timestamp}_${id}_${originalName}")
+            
+            val fileName = if (recipientId != null) "${timestamp}_${id}_${recipientId}_$originalName" else "${timestamp}_${id}_$originalName"
+            val file = File(rootDir, fileName)
             try {
                 context.contentResolver.openInputStream(uri)?.use { input ->
                     file.outputStream().use { output -> input.copyTo(output) }

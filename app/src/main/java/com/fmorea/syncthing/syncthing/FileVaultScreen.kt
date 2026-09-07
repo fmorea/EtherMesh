@@ -51,14 +51,6 @@ import java.io.File
 import java.text.SimpleDateFormat
 import java.util.*
 
-enum class FileViewMode {
-    GRID, LIST
-}
-
-enum class FileSortMode {
-    NAME_ASC, NAME_DESC, DATE_ASC, DATE_DESC, SIZE_ASC, SIZE_DESC, TYPE
-}
-
 @OptIn(ExperimentalFoundationApi::class, ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun FileVaultScreen(
@@ -67,7 +59,9 @@ fun FileVaultScreen(
     initialFile: java.io.File? = null,
     initialCategory: String? = null,
     resetTrigger: Int = 0,
-    onShowInChat: (LinkThingMessage) -> Unit = {}
+    onShowInChat: (LinkThingMessage) -> Unit = {},
+    onStartChat: (String) -> Unit = {},
+    onShareInChat: (File) -> Unit = {}
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -75,45 +69,53 @@ fun FileVaultScreen(
     var viewMode by remember { 
         mutableStateOf(FileViewMode.valueOf(viewModel.vaultViewMode)) 
     }
-    var sortMode by remember { mutableStateOf(FileSortMode.TYPE) }
+    
+    val filteredFiles by viewModel.filteredVaultFiles.collectAsStateWithLifecycle()
+    val searchQuery by viewModel.vaultSearchQuery.collectAsStateWithLifecycle()
+    val sortMode by viewModel.vaultSortMode.collectAsStateWithLifecycle()
+    val isRegexSearch by viewModel.isRegexSearch.collectAsStateWithLifecycle()
+    val commSubFilter by viewModel.commSubFilter.collectAsStateWithLifecycle()
+    val mediaSubFilter by viewModel.mediaSubFilter.collectAsStateWithLifecycle()
+    val availableExtensions by viewModel.availableMediaExtensions.collectAsStateWithLifecycle()
+    
     var showExtensions by remember { mutableStateOf(true) }
+    var gridColumns by remember { mutableStateOf(4) }
+    var gridRowSpacing by remember { mutableStateOf(16) }
+    var listDensity by remember { mutableStateOf(4) }
+    var showViewOptions by remember { mutableStateOf(false) }
 
     val labelComm = stringResource(R.string.category_messages)
     val labelNet = stringResource(R.string.category_network)
     val labelMedia = stringResource(R.string.category_media)
     val labelProfile = stringResource(R.string.category_profiles)
     
-    // Holo-style colors
-
-    var commSubFilter by remember { mutableStateOf("All") }
-    var mediaSubFilter by remember { mutableStateOf("All") }
-    
-    var searchQuery by remember { mutableStateOf("") }
     var activeCategoryLabel by remember(initialCategory) { mutableStateOf(initialCategory) }
     
-    // Auto-reset subfilters when category changes
+    // Sync UI state to ViewModel
     LaunchedEffect(activeCategoryLabel) {
-        commSubFilter = "All"
-        mediaSubFilter = "All"
+        viewModel.setVaultCategory(activeCategoryLabel)
     }
 
     var showConnectedDialog by remember { mutableStateOf(false) }
     var isSearchExpanded by remember { mutableStateOf(false) }
-    var isRegexSearch by remember { mutableStateOf(false) }
     
     var currentPath by remember { mutableStateOf(viewModel.getRootDir()) }
+    
+    LaunchedEffect(currentPath) {
+        viewModel.setVaultPath(currentPath)
+    }
 
     LaunchedEffect(resetTrigger) {
         if (resetTrigger > 0) {
             activeCategoryLabel = null
-            searchQuery = ""
+            viewModel.setVaultSearchQuery("")
             isSearchExpanded = false
             currentPath = viewModel.getRootDir()
         }
     }
     var highlightedFile by remember { mutableStateOf<File?>(null) }
     var selectedFiles by remember { mutableStateOf(setOf<File>()) }
-    val isSelectionMode = selectedFiles.isNotEmpty()
+    val isSelectionMode by remember { derivedStateOf { selectedFiles.isNotEmpty() } }
 
     val gridState = rememberLazyGridState()
     val listState = rememberLazyListState()
@@ -130,7 +132,7 @@ fun FileVaultScreen(
                     highlightedFile = it
                 }
                 viewMode = FileViewMode.GRID
-                searchQuery = ""
+                viewModel.setVaultSearchQuery("")
             }
         }
     }
@@ -193,7 +195,7 @@ fun FileVaultScreen(
             selectedFiles = emptySet()
         } else if (isSearchExpanded) {
             isSearchExpanded = false
-            searchQuery = ""
+            viewModel.setVaultSearchQuery("")
         } else if (editingFile != null) {
             editingFile = null
             highlightedFile = null
@@ -201,116 +203,10 @@ fun FileVaultScreen(
             viewingProfile = null
         } else if (activeCategoryLabel != null) {
             activeCategoryLabel = null
-            searchQuery = ""
-            commSubFilter = "All"
+            viewModel.setVaultSearchQuery("")
+            viewModel.setVaultCommFilter("All")
         } else {
             currentPath = currentPath.parentFile ?: viewModel.getRootDir()
-        }
-    }
-
-    val allFilesOnDisk = remember(currentPath, activeCategoryLabel) {
-        val root = viewModel.getRootDir()
-        val myId = viewModel.getLocalDeviceId()
-        
-        val rawList = if (activeCategoryLabel != null) {
-            when (activeCategoryLabel) {
-                labelNet -> root.listFiles { _, name -> name.lowercase().endsWith(".net") }?.toList() ?: emptyList()
-                labelProfile -> root.listFiles { _, name -> name.lowercase().endsWith(".info") }?.toList() ?: emptyList()
-                labelComm -> root.walkTopDown().filter { it.isFile && (it.extension.lowercase() == "msg" || it.extension.lowercase() == "ack" || it.extension.lowercase() == "mail") }.toList()
-                labelMedia -> {
-                    val special = listOf("msg", "ack", "net", "info", "mail")
-                    root.walkTopDown().filter { it.isFile && it.extension.lowercase() !in special }.toList()
-                }
-                else -> root.walkTopDown().filter { it.isFile || it.isDirectory }.toList()
-            }
-        } else {
-            currentPath.listFiles()?.toList() ?: emptyList()
-        }
-
-        // PRIVACY FILTER: Only show private messages (.mail) if involving current user
-        rawList.filter { file ->
-            if (file.name.endsWith(".mail")) {
-                val parts = file.name.split("_")
-                if (parts.size >= 3) {
-                    val senderId = parts[1]
-                    val recipientId = parts[2].substringBefore(".")
-                    senderId == myId || recipientId == myId
-                } else false // Invalid mail filename, hide it
-            } else true
-        }
-    }
-    
-    val filteredFiles = remember(allFilesOnDisk, sortMode, searchQuery, isRegexSearch, activeCategoryLabel, commSubFilter, mediaSubFilter) {
-        val filtered = allFilesOnDisk.filter { file ->
-            // ... (keep existing category and search filter logic)
-            val matchesCategory = when (activeCategoryLabel) {
-                labelComm -> {
-                    val isMsg = file.extension.lowercase() == "msg"
-                    val isAck = file.extension.lowercase() == "ack"
-                    if (!isMsg && !isAck) return@filter false
-                    
-                    val isReply = isMsg && file.name.split("_").size >= 4
-                    val isDirectMsg = isMsg && !isReply
-                    
-                    when (commSubFilter) {
-                        "Messages" -> isDirectMsg
-                        "Replies" -> isReply
-                        "Acks" -> isAck
-                        else -> true
-                    }
-                }
-                labelNet -> file.extension.lowercase() == "net"
-                labelMedia -> {
-                    val ext = file.extension.lowercase()
-                    val special = listOf("msg", "ack", "net", "info")
-                    val isMedia = ext !in special && !file.isDirectory
-                    if (!isMedia) return@filter false
-                    
-                    if (mediaSubFilter == "All") true
-                    else ext == mediaSubFilter.removePrefix(".")
-                }
-                labelProfile -> file.extension.lowercase() == "info"
-                else -> true
-            }
-            if (!matchesCategory) return@filter false
-
-            if (searchQuery.isBlank()) true
-            else {
-                val queries = searchQuery.split(Regex("[,\\s]+")).filter { it.isNotBlank() }
-                val (excludeQueries, includeQueries) = queries.partition { it.startsWith("-") }
-                
-                if (excludeQueries.any { 
-                    val extToExclude = it.removePrefix("-")
-                    file.extension.equals(extToExclude, ignoreCase = true) 
-                }) return@filter false
-                
-                if (includeQueries.isEmpty()) true
-                else if (includeQueries.size > 1 && !isRegexSearch) {
-                    includeQueries.any { q -> file.name.contains(q, ignoreCase = true) }
-                } else if (isRegexSearch) {
-                    try { Regex(searchQuery, RegexOption.IGNORE_CASE).containsMatchIn(file.name) } catch (e: Exception) { file.name.contains(searchQuery, ignoreCase = true) }
-                } else {
-                    file.name.contains(includeQueries[0], ignoreCase = true)
-                }
-            }
-        }
-        
-        filtered.sortedWith { f1, f2 ->
-            if (f1.isDirectory && !f2.isDirectory) return@sortedWith -1
-            if (!f1.isDirectory && f2.isDirectory) return@sortedWith 1
-            
-            when (sortMode) {
-                FileSortMode.TYPE -> {
-                    val res = f1.extension.lowercase().compareTo(f2.extension.lowercase())
-                    if (res != 0) res else f1.name.lowercase().compareTo(f2.name.lowercase())
-                }
-                FileSortMode.NAME_ASC -> f1.name.lowercase().compareTo(f2.name.lowercase())
-                FileSortMode.NAME_DESC -> f2.name.lowercase().compareTo(f1.name.lowercase())
-                FileSortMode.DATE_ASC -> f1.lastModified().compareTo(f2.lastModified())
-                FileSortMode.DATE_DESC -> f2.lastModified().compareTo(f1.lastModified())
-                FileSortMode.SIZE_ASC -> f1.length().compareTo(f2.length())
-                FileSortMode.SIZE_DESC -> f2.length().compareTo(f1.length())
-            }
         }
     }
 
@@ -341,14 +237,14 @@ fun FileVaultScreen(
                 onSearchExpandedChange = { isSearchExpanded = it },
                 isRegexSearch = isRegexSearch,
                 onSearchQueryChange = { 
-                    searchQuery = it
+                    viewModel.setVaultSearchQuery(it)
                     if (it.isEmpty()) activeCategoryLabel = null
                 },
-                onToggleRegex = { isRegexSearch = !isRegexSearch },
+                onToggleRegex = { viewModel.setVaultRegexSearch(!isRegexSearch) },
                 onBack = { 
                     if (isSearchExpanded) { 
                         isSearchExpanded = false
-                        searchQuery = "" 
+                        viewModel.setVaultSearchQuery("") 
                         activeCategoryLabel = null
                     } else if (editingFile != null) {
                         editingFile = null
@@ -362,7 +258,7 @@ fun FileVaultScreen(
                     }
                 },
                 onHomeClick = { 
-                    searchQuery = ""
+                    viewModel.setVaultSearchQuery("")
                     activeCategoryLabel = null
                     isSearchExpanded = false
                     currentPath = viewModel.getRootDir()
@@ -370,7 +266,7 @@ fun FileVaultScreen(
                 activeCategoryLabel = activeCategoryLabel,
                 onClearCategory = { 
                     activeCategoryLabel = null
-                    searchQuery = ""
+                    viewModel.setVaultSearchQuery("")
                 },
                 onPathEdit = { newVirtualPath ->
                     val targetFile = if (newVirtualPath == "/" || newVirtualPath.isBlank()) {
@@ -451,7 +347,7 @@ fun FileVaultScreen(
                     viewMode = if (viewMode == FileViewMode.GRID) FileViewMode.LIST else FileViewMode.GRID 
                     viewModel.vaultViewMode = viewMode.name
                 },
-                onSort = { sortMode = it },
+                onSort = { viewModel.setVaultSortMode(it) },
                 onShowId = { viewModel.showMyId() },
                 onOpenWebGui = { viewModel.openWebGui() },
                 onOpenChess = {
@@ -510,10 +406,7 @@ fun FileVaultScreen(
                         onNew = { showAddOptions = true },
                         onSearch = { isSearchExpanded = true },
                         onRefresh = { viewModel.forceSync() },
-                        onView = { 
-                            viewMode = if (viewMode == FileViewMode.GRID) FileViewMode.LIST else FileViewMode.GRID 
-                            viewModel.vaultViewMode = viewMode.name
-                        },
+                        onView = { showViewOptions = true },
                         onTools = { showToolsMenu = true }
                     )
                 }
@@ -577,13 +470,17 @@ fun FileVaultScreen(
                                     viewModel.vaultViewMode = viewMode.name
                                 },
                                 sortMode = sortMode,
-                                onSort = { sortMode = it },
+                                onSort = { viewModel.setVaultSortMode(it) },
                                 onGoUp = {
                                     if (currentPath != viewModel.getRootDir()) {
                                         currentPath = currentPath.parentFile ?: viewModel.getRootDir()
                                     }
                                 },
-                                horizontalScrollState = horizontalScrollState
+                                horizontalScrollState = horizontalScrollState,
+                                allSelected = filteredFiles.isNotEmpty() && selectedFiles.size == filteredFiles.size,
+                                onSelectAll = { select ->
+                                    selectedFiles = if (select) filteredFiles.toSet() else emptySet()
+                                }
                             )
                             
                             if (activeCategoryLabel == labelComm) {
@@ -600,7 +497,7 @@ fun FileVaultScreen(
                                     filters.forEach { (label, value) ->
                                         FilterChip(
                                             selected = commSubFilter == value,
-                                            onClick = { commSubFilter = value },
+                                            onClick = { viewModel.setVaultCommFilter(value) },
                                             label = { Text(label) },
                                             colors = FilterChipDefaults.filterChipColors(
                                                 selectedContainerColor = MaterialTheme.colorScheme.primary,
@@ -612,21 +509,13 @@ fun FileVaultScreen(
                             }
 
                             if (activeCategoryLabel == labelMedia) {
-                                val availableExtensions = remember(allFilesOnDisk) {
-                                    val special = listOf("msg", "ack", "net", "info")
-                                    allFilesOnDisk.filter { it.isFile && it.extension.lowercase() !in special }
-                                        .map { "." + it.extension.lowercase() }
-                                        .distinct()
-                                        .sorted()
-                                }
-                                
                                 Row(
                                     modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp).horizontalScroll(rememberScrollState()),
                                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
                                     FilterChip(
                                         selected = mediaSubFilter == "All",
-                                        onClick = { mediaSubFilter = "All" },
+                                        onClick = { viewModel.setVaultMediaFilter("All") },
                                         label = { Text(stringResource(R.string.none)) },
                                         colors = FilterChipDefaults.filterChipColors(
                                             selectedContainerColor = MaterialTheme.colorScheme.primary,
@@ -636,7 +525,7 @@ fun FileVaultScreen(
                                     availableExtensions.forEach { ext ->
                                         FilterChip(
                                             selected = mediaSubFilter == ext,
-                                            onClick = { mediaSubFilter = ext },
+                                            onClick = { viewModel.setVaultMediaFilter(ext) },
                                             label = { Text(ext) },
                                             colors = FilterChipDefaults.filterChipColors(
                                                 selectedContainerColor = MaterialTheme.colorScheme.primary,
@@ -715,9 +604,11 @@ fun FileVaultScreen(
                                                                 android.widget.Toast.makeText(context, errorMsg, android.widget.Toast.LENGTH_SHORT).show()
                                                             }
                                                         },
+                                                        onShareInChat = onShareInChat,
                                                         onDetails = { fileToDetails = it },
                                                         rootDir = viewModel.getRootDir(),
-                                                        horizontalScrollState = horizontalScrollState
+                                                        horizontalScrollState = horizontalScrollState,
+                                                        listDensity = listDensity
                                                     )
                                                 }
                                                 item {
@@ -766,7 +657,8 @@ fun FileVaultScreen(
                                                     RubricaCard(
                                                         file = file,
                                                         onClick = { viewingProfile = profile },
-                                                        onDelete = { filesToDelete = setOf(file) }
+                                                        onDelete = { filesToDelete = setOf(file) },
+                                                        onChat = { onStartChat(profile.deviceId) }
                                                     )
                                                 }
                                             }
@@ -776,18 +668,23 @@ fun FileVaultScreen(
                                                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                                                     Icon(Icons.Default.Inbox, null, modifier = Modifier.size(64.dp), tint = MaterialTheme.colorScheme.outline.copy(alpha = 0.5f))
                                                     Text(stringResource(R.string.no_files_found), color = MaterialTheme.colorScheme.outline)
+                                                    if (activeCategoryLabel != null) {
+                                                        TextButton(onClick = { activeCategoryLabel = null }) {
+                                                            Text("Torna alla navigazione libera")
+                                                        }
+                                                    }
                                                 }
                                             }
                                         }
                                         else -> {
-                                        if (viewMode == FileViewMode.GRID) {
+                                                if (viewMode == FileViewMode.GRID) {
                                             LazyVerticalGrid(
                                                 state = gridState,
-                                                columns = GridCells.Fixed(4),
+                                                columns = GridCells.Fixed(gridColumns),
                                                 modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background),
                                                 contentPadding = PaddingValues(8.dp),
                                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                                verticalArrangement = Arrangement.spacedBy(16.dp)
+                                                verticalArrangement = Arrangement.spacedBy(gridRowSpacing.dp)
                                             ) {
                                                 items(
                                                     filteredFiles, 
@@ -821,7 +718,8 @@ fun FileVaultScreen(
                                                         },
                                                         onDetails = { fileToDetails = it },
                                                         rootDir = viewModel.getRootDir(),
-                                                        horizontalScrollState = horizontalScrollState
+                                                        horizontalScrollState = horizontalScrollState,
+                                                        listDensity = listDensity
                                                     )
                                                 }
                                             }
@@ -835,15 +733,17 @@ fun FileVaultScreen(
                                                     key = { it.absolutePath },
                                                     contentType = { if (it.isDirectory) "folder" else LinkThingContentTypes.ATTACHMENT }
                                                 ) { file ->
+                                                    val isSelected = selectedFiles.contains(file)
+                                                    val isHighlighted = highlightedFile?.absolutePath == file.absolutePath
                                                     FileVaultItem(
                                                         file = file,
                                                         viewMode = viewMode,
-                                                        highlighted = highlightedFile?.absolutePath == file.absolutePath,
-                                                        selected = selectedFiles.contains(file),
+                                                        highlighted = isHighlighted,
+                                                        selected = isSelected,
                                                         showExtension = showExtensions,
                                                         onTap = { 
                                                             if (isSelectionMode) {
-                                                                selectedFiles = if (selectedFiles.contains(file)) selectedFiles - file else selectedFiles + file
+                                                                selectedFiles = if (isSelected) selectedFiles - file else selectedFiles + file
                                                             } else {
                                                                 highlightedFile = null
                                                                 handleFileClick(file, context, viewModel, { currentPath = it }, { editingFile = it }) 
@@ -862,7 +762,8 @@ fun FileVaultScreen(
                                                         },
                                                         onDetails = { fileToDetails = it },
                                                         rootDir = viewModel.getRootDir(),
-                                                        horizontalScrollState = horizontalScrollState
+                                                        horizontalScrollState = horizontalScrollState,
+                                                        listDensity = listDensity
                                                     )
                                                 }
                                             }
@@ -894,6 +795,80 @@ fun FileVaultScreen(
         }
     }
     
+    if (showViewOptions) {
+        AlertDialog(
+            onDismissRequest = { showViewOptions = false },
+            title = { Text("Opzioni di Visualizzazione") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                    // View Mode Selection
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("Stile Lista", modifier = Modifier.weight(1f))
+                        SingleChoiceSegmentedButtonRow {
+                            SegmentedButton(
+                                selected = viewMode == FileViewMode.GRID,
+                                onClick = { 
+                                    viewMode = FileViewMode.GRID
+                                    viewModel.vaultViewMode = viewMode.name
+                                },
+                                shape = SegmentedButtonDefaults.itemShape(index = 0, count = 2)
+                            ) { Text("Griglia") }
+                                            SegmentedButton(
+                                                selected = viewMode == FileViewMode.LIST,
+                                                onClick = { 
+                                                    viewMode = FileViewMode.LIST
+                                                    viewModel.vaultViewMode = viewMode.name
+                                                },
+                                                shape = SegmentedButtonDefaults.itemShape(index = 1, count = 2)
+                                            ) { Text("Elenco") }
+                                        }
+                                    }
+
+                                    if (viewMode == FileViewMode.GRID) {
+                                        Column {
+                                            Text("Colonne Griglia: $gridColumns", style = MaterialTheme.typography.bodySmall)
+                                            Slider(
+                                                value = gridColumns.toFloat(),
+                                                onValueChange = { gridColumns = it.toInt() },
+                                                valueRange = 2f..6f,
+                                                steps = 3
+                                            )
+                                            Spacer(modifier = Modifier.height(8.dp))
+                                            Text("Spaziatura Righe: $gridRowSpacing", style = MaterialTheme.typography.bodySmall)
+                                            Slider(
+                                                value = gridRowSpacing.toFloat(),
+                                                onValueChange = { gridRowSpacing = it.toInt() },
+                                                valueRange = 4f..32f,
+                                                steps = 6
+                                            )
+                                        }
+                                    } else {
+                                        Column {
+                                            Text("Densità Elenco (Padding): $listDensity", style = MaterialTheme.typography.bodySmall)
+                                            Slider(
+                                                value = listDensity.toFloat(),
+                                                onValueChange = { listDensity = it.toInt() },
+                                                valueRange = 2f..16f,
+                                                steps = 6
+                                            )
+                                        }
+                                    }
+
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("Mostra estensioni file", modifier = Modifier.weight(1f))
+                        Switch(
+                            checked = showExtensions,
+                            onCheckedChange = { showExtensions = it }
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showViewOptions = false }) { Text("Chiudi") }
+            }
+        )
+    }
+
     if (showAddOptions) {
         AlertDialog(
             onDismissRequest = { showAddOptions = false },
@@ -935,6 +910,39 @@ fun FileVaultScreen(
         )
     }
 
+    var showMemoryAnalysis by remember { mutableStateOf(false) }
+
+    if (showMemoryAnalysis) {
+        val root = viewModel.getRootDir()
+        val totalSpace = root.totalSpace
+        val usableSpace = root.usableSpace
+        val usedByApp = root.walkTopDown().filter { it.isFile }.sumOf { it.length() }
+        
+        AlertDialog(
+            onDismissRequest = { showMemoryAnalysis = false },
+            title = { Text("Analisi Memoria") },
+            text = {
+                Column {
+                    Text("Capacità Totale: ${formatSize(totalSpace)}")
+                    Text("Spazio Disponibile: ${formatSize(usableSpace)}")
+                    Text("Utilizzato da EtherMesh: ${formatSize(usedByApp)}")
+                    
+                    Spacer(modifier = Modifier.height(16.dp))
+                    
+                    LinearProgressIndicator(
+                        progress = { (totalSpace - usableSpace).toFloat() / totalSpace.toFloat() },
+                        modifier = Modifier.fillMaxWidth().height(8.dp),
+                        color = Color(0xFF0078D7),
+                        trackColor = Color.LightGray
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showMemoryAnalysis = false }) { Text("Chiudi") }
+            }
+        )
+    }
+
     if (showToolsMenu) {
         AlertDialog(
             onDismissRequest = { showToolsMenu = false },
@@ -959,10 +967,10 @@ fun FileVaultScreen(
                     )
                     ListItem(
                         headlineContent = { Text("Analisi Memoria") },
-                        leadingContent = { Icon(painterResource(R.drawable.toolbar_analyse), null, tint = Color.Gray, modifier = Modifier.size(28.dp)) },
+                        leadingContent = { Icon(painterResource(R.drawable.toolbar_analyse), null, tint = Color(0xFF0099CC), modifier = Modifier.size(28.dp)) },
                         modifier = Modifier.clickable { 
                             showToolsMenu = false 
-                            // Analysis logic...
+                            showMemoryAnalysis = true
                         }
                     )
                 }
@@ -1549,11 +1557,14 @@ fun FileVaultListHeader(
     title: String? = null,
     showGoUp: Boolean = true,
     onGoUp: () -> Unit = {},
-    horizontalScrollState: ScrollState = rememberScrollState()
+    horizontalScrollState: ScrollState = rememberScrollState(),
+    onSelectAll: (Boolean) -> Unit = {},
+    allSelected: Boolean = false
 ) {
     var showSortMenu by remember { mutableStateOf(false) }
 
     Column(modifier = Modifier.fillMaxWidth().background(Color.White)) {
+        // ... (existing top row)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1621,10 +1632,6 @@ fun FileVaultListHeader(
         }
 
         if (viewMode == FileViewMode.LIST) {
-            val configuration = androidx.compose.ui.platform.LocalConfiguration.current
-            val screenWidth = configuration.screenWidthDp
-            val isWideScreen = screenWidth > 600
-
             Surface(
                 color = Color(0xFFF0F0F0),
                 border = BorderStroke(0.5.dp, Color.LightGray)
@@ -1632,22 +1639,52 @@ fun FileVaultListHeader(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .let { if (!isWideScreen) it.horizontalScroll(horizontalScrollState) else it }
-                        .padding(vertical = 4.dp),
+                        .let { if (horizontalScrollState.maxValue > 0) it.horizontalScroll(horizontalScrollState) else it }
+                        .padding(vertical = 2.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Spacer(modifier = Modifier.width(48.dp))
+                    Checkbox(
+                        checked = allSelected,
+                        onCheckedChange = onSelectAll,
+                        modifier = Modifier.padding(start = 8.dp).size(32.dp),
+                        colors = CheckboxDefaults.colors(checkedColor = Color(0xFF0078D7))
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
                     Text(
-                        text = "Name", 
+                        "Name", 
                         modifier = Modifier
-                            .then(if (isWideScreen) Modifier.weight(1f) else Modifier.width(200.dp))
+                            .width(200.dp)
+                            .clickable { onSort(if (sortMode == FileSortMode.NAME_ASC) FileSortMode.NAME_DESC else FileSortMode.NAME_ASC) }
                             .padding(start = 8.dp), 
                         style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold), 
                         color = Color.Black
                     )
-                    Text("Date modified", modifier = Modifier.width(130.dp), style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold), color = Color.Black)
-                    Text("Type", modifier = Modifier.width(110.dp), style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold), color = Color.Black)
-                    Text("Size", modifier = Modifier.width(70.dp).padding(end = 8.dp), style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold), color = Color.Black, textAlign = TextAlign.End)
+                    Text(
+                        "Date modified", 
+                        modifier = Modifier
+                            .width(130.dp)
+                            .clickable { onSort(if (sortMode == FileSortMode.DATE_ASC) FileSortMode.DATE_DESC else FileSortMode.DATE_ASC) }, 
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold), 
+                        color = Color.Black
+                    )
+                    Text(
+                        "Type", 
+                        modifier = Modifier
+                            .width(110.dp)
+                            .clickable { onSort(FileSortMode.TYPE) }, 
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold), 
+                        color = Color.Black
+                    )
+                    Text(
+                        "Size", 
+                        modifier = Modifier
+                            .width(70.dp)
+                            .clickable { onSort(if (sortMode == FileSortMode.SIZE_ASC) FileSortMode.SIZE_DESC else FileSortMode.SIZE_ASC) }
+                            .padding(end = 8.dp), 
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold), 
+                        color = Color.Black, 
+                        textAlign = TextAlign.End
+                    )
                 }
             }
         }
@@ -1742,11 +1779,13 @@ fun FileVaultItem(
     onRename: (File) -> Unit,
     onDelete: (File) -> Unit,
     onShowInChat: (File) -> Unit,
+    onShareInChat: (File) -> Unit = {},
     onCopy: (File) -> Unit = {},
     onCut: (File) -> Unit = {},
     onDetails: (File) -> Unit = {},
     rootDir: File? = null,
-    horizontalScrollState: ScrollState = rememberScrollState()
+    horizontalScrollState: ScrollState = rememberScrollState(),
+    listDensity: Int = 4
 ) {
     val context = LocalContext.current
     var showContextMenu by remember { mutableStateOf(false) }
@@ -1836,7 +1875,7 @@ fun FileVaultItem(
                     color = Color.Black
                 )
             }
-            FileItemContextMenu(showContextMenu, { showContextMenu = it }, file, onShowInChat, onRename, onCopy, onCut, rootDir, context, onDelete, onDetails)
+            FileItemContextMenu(showContextMenu, { showContextMenu = it }, file, onShowInChat, onShareInChat, onRename, onCopy, onCut, rootDir, context, onDelete, onDetails)
         }
     } else {
         // LIST VIEW
@@ -1859,17 +1898,26 @@ fun FileVaultItem(
                 modifier = Modifier
                     .fillMaxWidth()
                     .let { if (!isWideScreen) it.horizontalScroll(horizontalScrollState) else it }
-                    .padding(vertical = 4.dp),
+                    .padding(vertical = listDensity.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
+                Checkbox(
+                    checked = selected,
+                    onCheckedChange = { onTap() },
+                    modifier = Modifier.padding(start = 8.dp).size(32.dp),
+                    colors = CheckboxDefaults.colors(checkedColor = Color(0xFF0078D7))
+                )
+
                 Box(contentAlignment = Alignment.Center, modifier = Modifier.size(32.dp).padding(start = 8.dp)) {
                     if (file.isDirectory) {
                         Icon(Icons.Filled.Folder, null, modifier = Modifier.size(24.dp), tint = Color(0xFF0099CC))
                     } else {
-                        Icon(Icons.Filled.Description, null, modifier = Modifier.size(24.dp), tint = Color(0xFF0099CC))
-                    }
-                    if (selected) {
-                        Icon(Icons.Default.CheckCircle, null, modifier = Modifier.size(12.dp).align(Alignment.TopEnd), tint = Color(0xFF0078D7))
+                        val ext = file.extension.lowercase()
+                        if (ext in listOf("jpg", "jpeg", "png", "webp", "gif")) {
+                            AsyncImageAvatar(file = file) // Use small thumbnail for images
+                        } else {
+                            Icon(Icons.Filled.Description, null, modifier = Modifier.size(24.dp), tint = Color(0xFF0099CC))
+                        }
                     }
                 }
                 
@@ -1906,7 +1954,7 @@ fun FileVaultItem(
                     textAlign = TextAlign.End
                 )
 
-                FileItemContextMenu(showContextMenu, { showContextMenu = it }, file, onShowInChat, onRename, onCopy, onCut, rootDir, context, onDelete, onDetails)
+                FileItemContextMenu(showContextMenu, { showContextMenu = it }, file, onShowInChat, onShareInChat, onRename, onCopy, onCut, rootDir, context, onDelete, onDetails)
             }
         }
     }
@@ -1918,6 +1966,7 @@ fun FileItemContextMenu(
     onExpandedChange: (Boolean) -> Unit,
     file: File,
     onShowInChat: (File) -> Unit,
+    onShareInChat: (File) -> Unit = {},
     onRename: (File) -> Unit,
     onCopy: (File) -> Unit,
     onCut: (File) -> Unit,
@@ -1937,6 +1986,14 @@ fun FileItemContextMenu(
                 onShowInChat(file)
             },
             leadingIcon = { Icon(painterResource(R.drawable.menu_operating), null, modifier = Modifier.size(20.dp)) }
+        )
+        DropdownMenuItem(
+            text = { Text("Condividi in Chat") },
+            onClick = {
+                onExpandedChange(false)
+                onShareInChat(file)
+            },
+            leadingIcon = { Icon(Icons.AutoMirrored.Filled.Chat, null, modifier = Modifier.size(20.dp)) }
         )
         DropdownMenuItem(
             text = { Text(stringResource(R.string.rename)) },
@@ -2022,7 +2079,7 @@ fun FileItemContextMenu(
 }
 
 @Composable
-fun RubricaCard(file: File, onClick: () -> Unit, onDelete: () -> Unit) {
+fun RubricaCard(file: File, onClick: () -> Unit, onDelete: () -> Unit, onChat: () -> Unit = {}) {
     val profile = remember(file) { UserProfile.loadFromFile(file) }
     val context = LocalContext.current
     val myId = remember(context) {
@@ -2059,10 +2116,15 @@ fun RubricaCard(file: File, onClick: () -> Unit, onDelete: () -> Unit) {
                     fontFamily = FontFamily.Monospace
                 )
                 
-                if (profile.country.isNotBlank() || profile.address.isNotBlank()) {
+                if (profile.country.isNotBlank() || profile.address.isNotBlank() || !profile.phoneNumber.isNullOrBlank()) {
                     Spacer(modifier = Modifier.height(4.dp))
+                    val details = listOfNotNull(
+                        profile.country.ifBlank { null }, 
+                        profile.address.ifBlank { null },
+                        profile.phoneNumber?.ifBlank { null }
+                    ).joinToString(", ")
                     Text(
-                        text = listOfNotNull(profile.country.ifBlank { null }, profile.address.ifBlank { null }).joinToString(", "),
+                        text = details,
                         style = MaterialTheme.typography.labelSmall,
                         color = Color.Gray
                     )
@@ -2084,6 +2146,14 @@ fun RubricaCard(file: File, onClick: () -> Unit, onDelete: () -> Unit) {
                         tint = if (isBootstrapper && !isMine) Color(0xFF0099CC) else MaterialTheme.colorScheme.error
                     )
                 }
+            }
+            
+            IconButton(onClick = onChat) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Filled.Chat, 
+                    contentDescription = "Chat", 
+                    tint = Color(0xFF0099CC)
+                )
             }
         }
     }

@@ -87,6 +87,7 @@ fun LinkThingScreen(
     scannedDeviceId: String = ""
 ) {
     val messages by viewModel.messages.collectAsStateWithLifecycle()
+    val privateConversations by viewModel.privateConversations.collectAsStateWithLifecycle()
     val searchQuery by viewModel.searchQuery.collectAsStateWithLifecycle()
     val syncStatus by viewModel.syncStatus.collectAsStateWithLifecycle()
     val localDevice by viewModel.localDevice.collectAsStateWithLifecycle()
@@ -123,34 +124,22 @@ fun LinkThingScreen(
     var resetVaultTrigger by remember { mutableStateOf(0) }
     var chatTargetMessageId by remember { mutableStateOf<String?>(null) }
     var selectedRecipientId by remember { mutableStateOf<String?>(null) }
+    var pendingFileToShare by remember { mutableStateOf<File?>(null) }
     
-    val privateConversations = remember(messages, friends, friendProfiles) {
-        messages.filter { it.isMail }
-            .groupBy { if (it.isLocal) it.recipientId else it.deviceId }
-            .mapNotNull { (id, msgs) ->
-                if (id == null) return@mapNotNull null
-                val lastMsg = msgs.firstOrNull() ?: return@mapNotNull null
-                PrivateChatSummary(
-                    deviceId = id,
-                    displayName = friendProfiles[id]?.getDisplayName() ?: id.take(8),
-                    lastMsg = lastMsg,
-                    profile = friendProfiles[id]
-                )
-            }.sortedByDescending { it.lastMsg.timestamp }
+    val broadcastLastMsg by remember {
+        derivedStateOf { messages.filter { !it.isMail }.firstOrNull() }
     }
 
-    val broadcastLastMsg = remember(messages) {
-        messages.filter { !it.isMail }.firstOrNull()
-    }
-
-    val filteredMessages = remember(messages, chatMode, selectedRecipientId) {
-        when (chatMode) {
-            LinkThingChatMode.BROADCAST -> messages.filter { !it.isMail }
-            LinkThingChatMode.PRIVATE -> {
-                if (selectedRecipientId == null) emptyList()
-                else messages.filter { it.isMail && (it.deviceId == selectedRecipientId || it.recipientId == selectedRecipientId) }
+    val filteredMessages by remember(chatMode, selectedRecipientId, messages) {
+        derivedStateOf {
+            when (chatMode) {
+                LinkThingChatMode.BROADCAST -> messages.filter { !it.isMail }
+                LinkThingChatMode.PRIVATE -> {
+                    if (selectedRecipientId == null) emptyList()
+                    else messages.filter { it.isMail && (it.deviceId == selectedRecipientId || it.recipientId == selectedRecipientId) }
+                }
+                else -> emptyList()
             }
-            LinkThingChatMode.HUB -> emptyList()
         }
     }
 
@@ -944,6 +933,16 @@ fun LinkThingScreen(
                                 onOpenPrivate = { 
                                     chatMode = LinkThingChatMode.PRIVATE
                                     selectedRecipientId = it 
+                                    
+                                    // INTEGRATION: If there was a pending file from Drive, send it now
+                                    pendingFileToShare?.let { file ->
+                                        val uri = androidx.core.content.FileProvider.getUriForFile(
+                                            context, "${context.packageName}.provider", file
+                                        )
+                                        viewModel.sendAttachment(uri, it)
+                                        pendingFileToShare = null
+                                        android.widget.Toast.makeText(context, "File condiviso nel canale mesh", android.widget.Toast.LENGTH_SHORT).show()
+                                    }
                                 }
                             )
                         }
@@ -959,7 +958,19 @@ fun LinkThingScreen(
                                         headlineContent = { Text(profile?.getDisplayName() ?: friend.getDisplayName()) },
                                         supportingContent = { Text(friend.deviceID.take(16) + "...") },
                                         leadingContent = { Avatar(deviceId = friend.deviceID, profile = profile) },
-                                        modifier = Modifier.clickable { selectedRecipientId = friend.deviceID },
+                                        modifier = Modifier.clickable { 
+                                            selectedRecipientId = friend.deviceID 
+                                            
+                                            // INTEGRATION: Send pending file if any
+                                            pendingFileToShare?.let { file ->
+                                                val uri = androidx.core.content.FileProvider.getUriForFile(
+                                                    context, "${context.packageName}.provider", file
+                                                )
+                                                viewModel.sendAttachment(uri)
+                                                pendingFileToShare = null
+                                                android.widget.Toast.makeText(context, "File condiviso con ${profile?.getDisplayName() ?: friend.getDisplayName()}", android.widget.Toast.LENGTH_SHORT).show()
+                                            }
+                                        },
                                         trailingContent = {
                                             if (profile?.publicKey == null) {
                                                 Icon(Icons.Default.LockOpen, contentDescription = "Chiave mancante", tint = MaterialTheme.colorScheme.error)
@@ -1126,6 +1137,17 @@ fun LinkThingScreen(
                                                     )
                                                 }
                                           DropdownMenuItem(text = { Text("Condividi Esternamente") }, onClick = { showMessageMenu = false; val sendIntent = Intent().apply { action = Intent.ACTION_SEND; if (message.isAttachment && message.file != null) { val uri = androidx.core.content.FileProvider.getUriForFile(context, "${context.packageName}.provider", message.file); putExtra(Intent.EXTRA_STREAM, uri); type = context.contentResolver.getType(uri) ?: "*/*"; addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION) } else { putExtra(Intent.EXTRA_TEXT, message.content); type = "text/plain" } }; context.startActivity(Intent.createChooser(sendIntent, null)) }, leadingIcon = { Icon(Icons.Default.Share, null) })
+                                                if (message.isAttachment && message.file != null) {
+                                                    DropdownMenuItem(
+                                                        text = { Text("Vedi nel Drive") },
+                                                        onClick = {
+                                                            showMessageMenu = false
+                                                            vaultTargetFile = message.file
+                                                            currentTab = LinkThingTab.FILE_DRIVE
+                                                        },
+                                                        leadingIcon = { Icon(Icons.Default.CloudQueue, null) }
+                                                    )
+                                                }
                                                 if (!message.isAttachment) {
                                                     DropdownMenuItem(text = { Text("Modifica") }, onClick = { showMessageMenu = false; selectedMessage = message; editContent = message.content; showEditDialog = true }, leadingIcon = { Icon(Icons.Default.Edit, null) })
                                                 }
@@ -1156,6 +1178,16 @@ fun LinkThingScreen(
                             currentTab = LinkThingTab.CHAT
                             vaultTargetFile = null
                             vaultTargetCategory = null 
+                        },
+                        onStartChat = { deviceId ->
+                            selectedRecipientId = deviceId
+                            currentTab = LinkThingTab.CHAT
+                        },
+                        onShareInChat = { file ->
+                            pendingFileToShare = file
+                            currentTab = LinkThingTab.CHAT
+                            chatMode = LinkThingChatMode.HUB
+                            isSearching = true // Open friend picker to choose recipient
                         }
                     )
                 }
@@ -1188,11 +1220,29 @@ fun LinkThingScreen(
                         },
                         onOpenCalendar = {
                             currentTab = LinkThingTab.CALENDAR
+                        },
+                        onOpenDrive = {
+                            currentTab = LinkThingTab.FILE_DRIVE
+                            resetVaultTrigger++
+                        },
+                        onStartNewChat = {
+                            currentTab = LinkThingTab.CHAT
+                            chatMode = LinkThingChatMode.HUB
+                            isSearching = true // Open friend picker
                         }
                     )
                 }
                 LinkThingTab.CALENDAR -> {
-                    CalendarView(viewModel = viewModel, onBack = { currentTab = LinkThingTab.APPLICATIONS })
+                    CalendarView(
+                        viewModel = viewModel, 
+                        onBack = { currentTab = LinkThingTab.APPLICATIONS },
+                        onShareInChat = { file ->
+                            pendingFileToShare = file
+                            currentTab = LinkThingTab.CHAT
+                            chatMode = LinkThingChatMode.HUB
+                            isSearching = true
+                        }
+                    )
                 }
             }
         }
@@ -1201,7 +1251,7 @@ fun LinkThingScreen(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun CalendarView(viewModel: LinkThingViewModel, onBack: () -> Unit) {
+fun CalendarView(viewModel: LinkThingViewModel, onBack: () -> Unit, onShareInChat: (File) -> Unit) {
     var showAddEventDialog by remember { mutableStateOf(false) }
     var editingEvent by remember { mutableStateOf<CalendarEvent?>(null) }
     var selectedDate by remember { mutableStateOf(Calendar.getInstance()) }
@@ -1338,8 +1388,8 @@ fun CalendarView(viewModel: LinkThingViewModel, onBack: () -> Unit) {
                         viewMode = "WEEK" 
                     }
                 )
-                "WEEK" -> WeekView(displayedDate, allEvents, viewModel, onEditEvent = { editingEvent = it; showAddEventDialog = true })
-                "LIST" -> EventListView(allEvents, viewModel, onEditEvent = { editingEvent = it; showAddEventDialog = true })
+                "WEEK" -> WeekView(displayedDate, allEvents, viewModel, onEditEvent = { editingEvent = it; showAddEventDialog = true }, onShareEvent = onShareInChat)
+                "LIST" -> EventListView(allEvents, viewModel, onEditEvent = { editingEvent = it; showAddEventDialog = true }, onShareEvent = onShareInChat)
             }
         }
     }
@@ -1471,7 +1521,7 @@ fun MonthGridView(
 }
 
 @Composable
-fun WeekView(currentWeek: Calendar, events: List<CalendarEvent>, viewModel: LinkThingViewModel, onEditEvent: (CalendarEvent) -> Unit) {
+fun WeekView(currentWeek: Calendar, events: List<CalendarEvent>, viewModel: LinkThingViewModel, onEditEvent: (CalendarEvent) -> Unit, onShareEvent: (File) -> Unit) {
     val weekStart = currentWeek.clone() as Calendar
     weekStart.set(Calendar.DAY_OF_WEEK, weekStart.firstDayOfWeek)
     
@@ -1514,7 +1564,7 @@ fun WeekView(currentWeek: Calendar, events: List<CalendarEvent>, viewModel: Link
                         )
                     } else {
                         dayEvents.forEach { event ->
-                            CalendarEventItem(event, viewModel, friendProfiles[event.creatorId], onEdit = { onEditEvent(event) })
+                            CalendarEventItem(event, viewModel, friendProfiles[event.creatorId], onEdit = { onEditEvent(event) }, onShare = onShareEvent)
                         }
                     }
                 }
@@ -1528,7 +1578,7 @@ fun WeekView(currentWeek: Calendar, events: List<CalendarEvent>, viewModel: Link
 }
 
 @Composable
-fun EventListView(allEvents: List<CalendarEvent>, viewModel: LinkThingViewModel, onEditEvent: (CalendarEvent) -> Unit) {
+fun EventListView(allEvents: List<CalendarEvent>, viewModel: LinkThingViewModel, onEditEvent: (CalendarEvent) -> Unit, onShareEvent: (File) -> Unit) {
     val friendProfiles by viewModel.friendProfiles.collectAsState()
     
     if (allEvents.isEmpty()) {
@@ -1563,7 +1613,7 @@ fun EventListView(allEvents: List<CalendarEvent>, viewModel: LinkThingViewModel,
                     )
                 }
                 items(dayEvents) { event ->
-                    CalendarEventItem(event, viewModel, friendProfiles[event.creatorId], onEdit = { onEditEvent(event) })
+                    CalendarEventItem(event, viewModel, friendProfiles[event.creatorId], onEdit = { onEditEvent(event) }, onShare = onShareEvent)
                 }
             }
         }
@@ -1571,9 +1621,16 @@ fun EventListView(allEvents: List<CalendarEvent>, viewModel: LinkThingViewModel,
 }
 
 @Composable
-fun CalendarEventItem(event: CalendarEvent, viewModel: LinkThingViewModel, profile: UserProfile?, onEdit: () -> Unit) {
+fun CalendarEventItem(
+    event: CalendarEvent, 
+    viewModel: LinkThingViewModel, 
+    profile: UserProfile?, 
+    onEdit: () -> Unit,
+    onShare: (File) -> Unit
+) {
     val friendProfiles by viewModel.friendProfiles.collectAsState()
     val modifierProfile = friendProfiles[event.lastModifierId] ?: if (event.lastModifierId == viewModel.getLocalDeviceId()) viewModel.userProfile.collectAsState().value else null
+    val eventFile = remember(event) { File(viewModel.getRootDir(), "${event.createdAt}_${event.creatorId}_${event.id.take(8)}.cal") }
     
     Card(
         modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
@@ -1594,12 +1651,14 @@ fun CalendarEventItem(event: CalendarEvent, viewModel: LinkThingViewModel, profi
                 }
                 
                 Row {
+                    IconButton(onClick = { onShare(eventFile) }) {
+                        Icon(Icons.Default.Share, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
+                    }
                     IconButton(onClick = onEdit) {
                         Icon(Icons.Default.Edit, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
                     }
                     IconButton(onClick = { 
-                        val file = File(viewModel.getRootDir(), "${event.createdAt}_${event.creatorId}_${event.id.take(8)}.cal")
-                        if (file.exists()) file.delete()
+                        if (eventFile.exists()) eventFile.delete()
                         viewModel.forceSync()
                     }) {
                         Icon(Icons.Default.Delete, null, tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(20.dp))
@@ -1830,7 +1889,9 @@ fun ApplicationsTabContent(
     onPlayChess: () -> Unit,
     onOpenRubrica: () -> Unit,
     onShowGraph: () -> Unit,
-    onOpenCalendar: () -> Unit
+    onOpenCalendar: () -> Unit,
+    onOpenDrive: () -> Unit,
+    onStartNewChat: () -> Unit
 ) {
     Column(
         modifier = Modifier
@@ -1859,23 +1920,42 @@ fun ApplicationsTabContent(
                 onClick = onOpenCalendar
             )
         }
-        
+
         Row(modifier = rowModifier, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            AppCard(
+                title = "Drive",
+                description = "I tuoi file sicuri",
+                icon = Icons.Default.CloudQueue,
+                color = Color(0xFFE3F2FD),
+                modifier = Modifier.weight(1f),
+                onClick = onOpenDrive
+            )
+            AppCard(
+                title = "Scacchi",
+                description = "Sfida un amico",
+                icon = Icons.Default.Casino,
+                color = MaterialTheme.colorScheme.tertiaryContainer,
+                modifier = Modifier.weight(1f),
+                onClick = onPlayChess
+            )
+        }
+
+        Row(modifier = rowModifier, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            AppCard(
+                title = "Nuova Chat",
+                description = "Inizia a scrivere",
+                icon = Icons.Default.AddComment,
+                color = Color(0xFFF1F8E9),
+                modifier = Modifier.weight(1f),
+                onClick = onStartNewChat
+            )
             AppCard(
                 title = "Network",
                 description = "Topologia Mesh",
                 icon = Icons.Default.Hub,
-                color = MaterialTheme.colorScheme.tertiaryContainer,
+                color = Color(0xFFF5F5F5),
                 modifier = Modifier.weight(1f),
                 onClick = onShowGraph
-            )
-            AppCard(
-                title = "Scacchi",
-                description = "Sfida decentralizzata",
-                icon = Icons.Default.Extension,
-                color = MaterialTheme.colorScheme.surfaceVariant,
-                modifier = Modifier.weight(1f),
-                onClick = onPlayChess
             )
         }
     }

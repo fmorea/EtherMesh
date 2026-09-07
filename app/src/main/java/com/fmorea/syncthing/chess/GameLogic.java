@@ -479,20 +479,35 @@ public class GameLogic {
     }
 
     private String lastSenderId = "";
+    private String whitePlayerId = "";
+    private String blackPlayerId = "";
+    private String creatorId = "";
 
     public String serializeBoard() {
         StringBuilder sb = new StringBuilder();
-        for (int i = 0; i < 8; i++) { for (int j = 0; j < 8; j++) sb.append(matrix[i][j] == null ? "null" : matrix[i][j]).append(","); }
+        for (int i = 0; i < 8; i++) { 
+            for (int j = 0; j < 8; j++) 
+                sb.append(matrix[i][j] == null ? "null" : matrix[i][j]).append(","); 
+        }
         sb.append(toccaAlBianco ? "W" : "B").append(",");
-        sb.append(lastSenderId);
+        sb.append(lastSenderId).append(",");
+        sb.append(whitePlayerId).append(",");
+        sb.append(blackPlayerId).append(",");
+        sb.append(creatorId);
         return sb.toString();
     }
 
     public void deserializeBoard(String data) {
-        String[] parts = data.split(","); if (parts.length < 65) return;
-        for (int i = 0; i < 64; i++) matrix[i / 8][i % 8] = parts[i].equals("null") ? null : parts[i];
+        String[] parts = data.split(","); 
+        if (parts.length < 65) return;
+        for (int i = 0; i < 64; i++) 
+            matrix[i / 8][i % 8] = parts[i].equals("null") ? null : parts[i];
         toccaAlBianco = "W".equals(parts[64]);
         if (parts.length > 65) lastSenderId = parts[65];
+        if (parts.length > 66) whitePlayerId = parts[66];
+        if (parts.length > 67) blackPlayerId = parts[67];
+        if (parts.length > 68) creatorId = parts[68];
+        
         history.clear(); stateHistory.clear(); redoHistory.clear(); redoStateHistory.clear();
         whiteKingMoved = whiteRookAMoved = whiteRookHMoved = blackKingMoved = blackRookAMoved = blackRookHMoved = true;
         enPassantCol = -1; updateLegalMoves();
@@ -502,6 +517,14 @@ public class GameLogic {
     public void setPezzo(int y, int x, String p) { if (isInsideChessBoard(y, x)) matrix[y - 1][x - 1] = p; }
     public String getLastSenderId() { return lastSenderId; }
     public void setLastSenderId(String id) { this.lastSenderId = id; }
+    
+    public String getWhitePlayerId() { return whitePlayerId; }
+    public void setWhitePlayerId(String id) { this.whitePlayerId = id; }
+    public String getBlackPlayerId() { return blackPlayerId; }
+    public void setBlackPlayerId(String id) { this.blackPlayerId = id; }
+    public String getCreatorId() { return creatorId; }
+    public void setCreatorId(String id) { this.creatorId = id; }
+
     public char getTipoPezzo(int y, int x) { String p = getPezzo(y, x); return p != null ? p.charAt(0) : '0'; }
     public char getColorePezzo(int y, int x) { String p = getPezzo(y, x); return p != null ? p.charAt(3) : '0'; }
     public boolean isEmpty(int y, int x) { return getPezzo(y, x) == null; }

@@ -80,6 +80,9 @@ data class LinkThingMessage(
                 var recipientId: String? = null
                 if (isMail && parts.size >= 3) {
                     recipientId = if (parts[2].contains(".")) parts[2].split(".")[0] else parts[2]
+                } else if (!isMsg && parts.size >= 4) {
+                    // Attachment with recipient: timestamp_sender_recipient_filename
+                    recipientId = parts[2]
                 }
 
                 // Contenuto testuale o descrizione dell'allegato

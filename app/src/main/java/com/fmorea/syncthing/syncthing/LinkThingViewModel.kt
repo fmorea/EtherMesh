@@ -15,9 +15,18 @@ import com.fmorea.syncthing.model.Device
 import com.fmorea.syncthing.model.Folder
 import com.fmorea.syncthing.service.RestApi
 import android.util.Log
+import com.fmorea.syncthing.R
 import java.io.File
 import kotlinx.coroutines.*
 import java.security.PrivateKey
+
+enum class FileViewMode {
+    GRID, LIST
+}
+
+enum class FileSortMode {
+    NAME_ASC, NAME_DESC, DATE_ASC, DATE_DESC, SIZE_ASC, SIZE_DESC, TYPE
+}
 
 class LinkThingViewModel(application: Application) : AndroidViewModel(application) {
     
@@ -84,6 +93,24 @@ class LinkThingViewModel(application: Application) : AndroidViewModel(applicatio
         else decrypted.filter { it.content.contains(query, ignoreCase = true) }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
+    val privateConversations: StateFlow<List<PrivateChatSummary>> = combine(
+        messages,
+        _friendProfiles
+    ) { msgs, profiles ->
+        msgs.filter { it.isMail }
+            .groupBy { if (it.isLocal) it.recipientId else it.deviceId }
+            .mapNotNull { (id, list) ->
+                if (id == null) return@mapNotNull null
+                val lastMsg = list.firstOrNull() ?: return@mapNotNull null
+                PrivateChatSummary(
+                    deviceId = id,
+                    displayName = profiles[id]?.getDisplayName() ?: id.take(8),
+                    lastMsg = lastMsg,
+                    profile = profiles[id]
+                )
+            }.sortedByDescending { it.lastMsg.timestamp }
+    }.flowOn(Dispatchers.Default).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
     val meshTopology: StateFlow<Map<String, String>> = repository.meshTopology
     val meshEdges: StateFlow<Set<Triple<String, String, String>>> = repository.meshEdges
 
@@ -115,6 +142,169 @@ class LinkThingViewModel(application: Application) : AndroidViewModel(applicatio
 
     private val _syncStatus = MutableStateFlow("Offline")
     val syncStatus: StateFlow<String> = _syncStatus
+
+    private val _vaultCurrentPath = MutableStateFlow<File?>(null)
+    private val _vaultCategory = MutableStateFlow<String?>(null)
+
+    val vaultFiles: StateFlow<List<File>> = combine(
+        _vaultCurrentPath,
+        _vaultCategory,
+        repository.profilesVersion
+    ) { path, category, _ ->
+        val root = getRootDir()
+        val targetPath = path ?: root
+        val myId = getLocalDeviceId()
+        
+        val rawList = if (category != null) {
+            val labelComm = getApplication<Application>().getString(R.string.category_messages)
+            val labelNet = getApplication<Application>().getString(R.string.category_network)
+            val labelMedia = getApplication<Application>().getString(R.string.category_media)
+            val labelProfile = getApplication<Application>().getString(R.string.category_profiles)
+            
+            when (category) {
+                labelNet -> root.listFiles { _, name -> name.lowercase().endsWith(".net") }?.toList() ?: emptyList()
+                labelProfile -> root.listFiles { _, name -> name.lowercase().endsWith(".info") }?.toList() ?: emptyList()
+                labelComm -> root.walkTopDown().filter { it.isFile && (it.extension.lowercase() == "msg" || it.extension.lowercase() == "ack" || it.extension.lowercase() == "mail") }.toList()
+                labelMedia -> {
+                    val special = listOf("msg", "ack", "net", "info", "mail")
+                    root.walkTopDown().filter { it.isFile && it.extension.lowercase() !in special }.toList()
+                }
+                else -> root.walkTopDown().filter { it.isFile || it.isDirectory }.toList()
+            }
+        } else {
+            targetPath.listFiles()?.toList() ?: emptyList()
+        }
+
+        rawList.filter { file ->
+            if (file.name.endsWith(".mail")) {
+                val parts = file.name.split("_")
+                if (parts.size >= 3) {
+                    val senderId = parts[1]
+                    val recipientId = parts[2].substringBefore(".")
+                    senderId == myId || recipientId == myId
+                } else false
+            } else true
+        }
+    }.flowOn(Dispatchers.IO).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    private val _vaultSearchQuery = MutableStateFlow("")
+    val vaultSearchQuery: StateFlow<String> = _vaultSearchQuery
+    
+    private val _vaultSortMode = MutableStateFlow(FileSortMode.TYPE)
+    val vaultSortMode: StateFlow<FileSortMode> = _vaultSortMode
+
+    private val _isRegexSearch = MutableStateFlow(false)
+    val isRegexSearch: StateFlow<Boolean> = _isRegexSearch
+
+    private val _commSubFilter = MutableStateFlow("All")
+    val commSubFilter: StateFlow<String> = _commSubFilter
+
+    private val _mediaSubFilter = MutableStateFlow("All")
+    val mediaSubFilter: StateFlow<String> = _mediaSubFilter
+
+    val filteredVaultFiles: StateFlow<List<File>> = combine(
+        vaultFiles,
+        _vaultSearchQuery,
+        _vaultSortMode,
+        _isRegexSearch,
+        _vaultCategory,
+        _commSubFilter,
+        _mediaSubFilter
+    ) { args ->
+        val files = args[0] as List<File>
+        val query = args[1] as String
+        val sort = args[2] as FileSortMode
+        val isRegex = args[3] as Boolean
+        val category = args[4] as String?
+        val commF = args[5] as String
+        val mediaF = args[6] as String
+
+        val labelComm = getApplication<Application>().getString(R.string.category_messages)
+        val labelMedia = getApplication<Application>().getString(R.string.category_media)
+
+        val filtered = files.filter { file ->
+            val matchesCategory = when (category) {
+                labelComm -> {
+                    val isMsg = file.extension.lowercase() == "msg"
+                    val isAck = file.extension.lowercase() == "ack"
+                    if (!isMsg && !isAck) false
+                    else {
+                        val isReply = isMsg && file.name.split("_").size >= 4
+                        val isDirectMsg = isMsg && !isReply
+                        when (commF) {
+                            "Messages" -> isDirectMsg
+                            "Replies" -> isReply
+                            "Acks" -> isAck
+                            else -> true
+                        }
+                    }
+                }
+                labelMedia -> {
+                    val ext = file.extension.lowercase()
+                    val special = listOf("msg", "ack", "net", "info")
+                    val isMedia = ext !in special && !file.isDirectory
+                    if (!isMedia) false
+                    else if (mediaF == "All") true 
+                    else ext == mediaF.removePrefix(".")
+                }
+                else -> true
+            }
+            if (!matchesCategory) return@filter false
+
+            if (query.isBlank()) true
+            else {
+                val queries = query.split(Regex("[,\\s]+")).filter { it.isNotBlank() }
+                val (excludeQueries, includeQueries) = queries.partition { it.startsWith("-") }
+                if (excludeQueries.any { file.extension.equals(it.removePrefix("-"), ignoreCase = true) }) return@filter false
+                if (includeQueries.isEmpty()) true
+                else if (isRegex) {
+                    try { Regex(query, RegexOption.IGNORE_CASE).containsMatchIn(file.name) } catch (e: Exception) { file.name.contains(query, ignoreCase = true) }
+                } else {
+                    includeQueries.any { file.name.contains(it, ignoreCase = true) }
+                }
+            }
+        }
+
+        filtered.sortedWith { f1, f2 ->
+            if (f1.isDirectory && !f2.isDirectory) -1
+            else if (!f1.isDirectory && f2.isDirectory) 1
+            else when (sort) {
+                FileSortMode.TYPE -> {
+                    val res = f1.extension.lowercase().compareTo(f2.extension.lowercase())
+                    if (res != 0) res else f1.name.lowercase().compareTo(f2.name.lowercase())
+                }
+                FileSortMode.NAME_ASC -> f1.name.lowercase().compareTo(f2.name.lowercase())
+                FileSortMode.NAME_DESC -> f2.name.lowercase().compareTo(f1.name.lowercase())
+                FileSortMode.DATE_ASC -> f1.lastModified().compareTo(f2.lastModified())
+                FileSortMode.DATE_DESC -> f2.lastModified().compareTo(f1.lastModified())
+                FileSortMode.SIZE_ASC -> f1.length().compareTo(f2.length())
+                FileSortMode.SIZE_DESC -> f2.length().compareTo(f1.length())
+            }
+        }
+    }.flowOn(Dispatchers.Default).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val availableMediaExtensions: StateFlow<List<String>> = combine(
+        vaultFiles,
+        _vaultCategory
+    ) { files, category ->
+        val labelMedia = getApplication<Application>().getString(R.string.category_media)
+        if (category != labelMedia) emptyList()
+        else {
+            val special = listOf("msg", "ack", "net", "info")
+            files.filter { it.isFile && it.extension.lowercase() !in special }
+                .map { "." + it.extension.lowercase() }
+                .distinct()
+                .sorted()
+        }
+    }.flowOn(Dispatchers.Default).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    fun setVaultPath(path: File?) { _vaultCurrentPath.value = path }
+    fun setVaultCategory(category: String?) { _vaultCategory.value = category }
+    fun setVaultSearchQuery(q: String) { _vaultSearchQuery.value = q }
+    fun setVaultSortMode(m: FileSortMode) { _vaultSortMode.value = m }
+    fun setVaultRegexSearch(b: Boolean) { _isRegexSearch.value = b }
+    fun setVaultCommFilter(f: String) { _commSubFilter.value = f }
+    fun setVaultMediaFilter(f: String) { _mediaSubFilter.value = f }
 
     private val _uiEvents = MutableLiveData<UiEvent?>(null)
     val uiEvents: LiveData<UiEvent?> = _uiEvents
@@ -604,7 +794,9 @@ class LinkThingViewModel(application: Application) : AndroidViewModel(applicatio
     fun sendMessage(content: String, replyTo: LinkThingMessage? = null) { 
         if (content.isNotBlank()) repository.sendMessage(content, replyTo) 
     }
-    fun sendAttachment(uri: android.net.Uri) { repository.sendAttachment(uri) }
+    fun sendAttachment(uri: android.net.Uri, recipientId: String? = null) { 
+        repository.sendAttachment(uri, recipientId) 
+    }
     fun sendAudio(file: File) { repository.saveAudioRecording(file) }
     fun deleteMessage(message: LinkThingMessage) { repository.deleteMessage(message) }
     fun deleteMessages(messages: List<LinkThingMessage>) { repository.deleteMessages(messages) }

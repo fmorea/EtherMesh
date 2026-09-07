@@ -34,6 +34,10 @@ public class ChessGameController implements NetworkHandler.NetworkListener, com.
         this.localDeviceId = id;
     }
 
+    public String getLocalDeviceId() {
+        return localDeviceId;
+    }
+
     public void syncState() {
         if (!isNetworkSync) {
             model.getGameLogic().setLastSenderId(localDeviceId);
@@ -83,11 +87,61 @@ public class ChessGameController implements NetworkHandler.NetworkListener, com.
         if (type == ChessProtocol.MessageType.BOARD) {
             isNetworkSync = true;
             model.getGameLogic().deserializeBoard(ChessProtocol.parseBoard(raw));
+            checkAndAssignRoles();
             notifyUI();
             isNetworkSync = false;
         } else if (type == ChessProtocol.MessageType.CHAT) {
             ui.onMessage(ChessProtocol.parseChat(raw));
         }
+    }
+
+    private void checkAndAssignRoles() {
+        if (localDeviceId.isEmpty()) return;
+        GameLogic logic = model.getGameLogic();
+        
+        String whiteId = logic.getWhitePlayerId();
+        String blackId = logic.getBlackPlayerId();
+        String creatorId = logic.getCreatorId();
+
+        // If I am NOT the creator, and one slot is empty, I take it
+        if (!creatorId.isEmpty() && !creatorId.equals(localDeviceId)) {
+            if (whiteId.isEmpty() && !blackId.equals(localDeviceId)) {
+                logic.setWhitePlayerId(localDeviceId);
+                syncState();
+            } else if (blackId.isEmpty() && !whiteId.equals(localDeviceId)) {
+                logic.setBlackPlayerId(localDeviceId);
+                syncState();
+            }
+        }
+    }
+
+    public boolean isObserver() {
+        GameLogic logic = model.getGameLogic();
+        String localId = localDeviceId;
+        if (localId.isEmpty()) return false; // Not sure yet
+        
+        String whiteId = logic.getWhitePlayerId();
+        String blackId = logic.getBlackPlayerId();
+        String creatorId = logic.getCreatorId();
+        
+        if (creatorId.isEmpty()) return false; // New game
+        if (whiteId.isEmpty() || blackId.isEmpty()) return false; // Still joining
+        
+        return !whiteId.equals(localId) && !blackId.equals(localId);
+    }
+
+    public void initializeRoles(String creatorId, boolean playAsWhite) {
+        GameLogic logic = model.getGameLogic();
+        logic.setCreatorId(creatorId);
+        if (playAsWhite) {
+            logic.setWhitePlayerId(creatorId);
+            logic.setBlackPlayerId("");
+        } else {
+            logic.setBlackPlayerId(creatorId);
+            logic.setWhitePlayerId("");
+        }
+        syncState();
+        notifyUI();
     }
 
     @Override
@@ -114,6 +168,19 @@ public class ChessGameController implements NetworkHandler.NetworkListener, com.
 
     @Override
     public Boolean movePiece(int fC, int fR, int tC, int tR, String promotionPiece) {
+        if (isObserver()) return false;
+        
+        GameLogic logic = model.getGameLogic();
+        boolean isWhiteTurn = logic.toccaAlBianco();
+        String whiteId = logic.getWhitePlayerId();
+        String blackId = logic.getBlackPlayerId();
+
+        if (isWhiteTurn) {
+            if (!whiteId.isEmpty() && !whiteId.equals(localDeviceId)) return false;
+        } else {
+            if (!blackId.isEmpty() && !blackId.equals(localDeviceId)) return false;
+        }
+
         if (!isNetworkSync && promotionPiece == null && isPromotionMove(fC, fR, tC, tR)) {
             ui.showPromotionDialog(fC, fR, tC, tR, model.getGameLogic().toccaAlBianco());
             return false;
