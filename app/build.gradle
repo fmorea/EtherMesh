@@ -8,12 +8,11 @@ apply plugin: 'com.mikepenz.aboutlibraries.plugin'
 android {
     namespace 'com.fmorea.syncthing'
     compileSdk 36
-    buildToolsVersion "35.0.0"
 
     defaultConfig {
         applicationId "com.fmorea.ethermesh"
         minSdkVersion 21
-        targetSdkVersion 34
+        targetSdkVersion 36
         versionCode 1
         versionName "1.0.0"
 
@@ -46,6 +45,8 @@ android {
     }
     packagingOptions {
         jniLibs {
+            // Required because SyncthingRunnable executes libsyncthingnative.so directly
+            // from nativeLibraryDir; 16 KB page-size support is ensured by 0x4000 ELF alignment.
             useLegacyPackaging = true
         }
         resources {
@@ -118,8 +119,4 @@ dependencies {
     androidTestImplementation 'androidx.compose.ui:ui-test-junit4'
     debugImplementation 'androidx.compose.ui:ui-tooling'
     debugImplementation 'androidx.compose.ui:ui-test-manifest'
-}
-
-kotlin {
-    jvmToolchain(17)
 }

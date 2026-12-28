@@ -207,6 +207,9 @@ public class SyncthingService extends Service {
     private @Nullable
     SyncthingRunnable mSyncthingRunnable = null;
 
+    private @Nullable
+    HotspotDiscoveryManager mHotspotDiscoveryManager = null;
+
     @Inject
     NotificationHandler mNotificationHandler;
 
@@ -637,6 +640,23 @@ public class SyncthingService extends Service {
             mEventProcessor = new EventProcessor(SyncthingService.this, mRestApi);
             mEventProcessor.start();
         }
+
+        if (mHotspotDiscoveryManager == null) {
+            mHotspotDiscoveryManager = new HotspotDiscoveryManager(SyncthingService.this);
+        }
+        String localId = mPreferences.getString(Constants.PREF_LOCAL_DEVICE_ID, "");
+        if (localId.isEmpty()) {
+            try {
+                Device localDevice = mRestApi.getLocalDevice();
+                if (localDevice != null && localDevice.deviceID != null) {
+                    localId = localDevice.deviceID;
+                }
+            } catch (Exception e) {
+                Log.w(TAG, "Unable to read local device ID for hotspot discovery", e);
+            }
+        }
+        int tcpPort = HotspotDiscoveryManager.resolveLocalTcpPort(SyncthingService.this, mRestApi);
+        mHotspotDiscoveryManager.start(localId, tcpPort);
     }
 
     @Override
@@ -671,6 +691,18 @@ public class SyncthingService extends Service {
     }
 
     /**
+     * Handles the Android 15+ (API 35) execution timeout for dataSync foreground services
+     * so the service stops gracefully instead of triggering ForegroundServiceDidNotStopInTimeException.
+     * Note: Do not call super.onTimeout(...) to remain compatible with API < 35.
+     */
+    @Override
+    public void onTimeout(int startId, int fgsType) {
+        Log.w(TAG, "onTimeout called (startId=" + startId + ", fgsType=" + fgsType + "). Stopping service.");
+        shutdown(State.DISABLED);
+        stopSelf();
+    }
+
+    /**
      * Stop SyncthingNative and all helpers like event processor and api handler.
      * Sets {@link #mCurrentState} to newState.
      * Performs a synchronous shutdown of the native binary.
@@ -694,6 +726,10 @@ public class SyncthingService extends Service {
         if (mPollWebGuiAvailableTask != null) {
             mPollWebGuiAvailableTask.cancelRequestsAndCallback();
             mPollWebGuiAvailableTask = null;
+        }
+
+        if (mHotspotDiscoveryManager != null) {
+            mHotspotDiscoveryManager.stop();
         }
 
         if (mEventProcessor != null) {

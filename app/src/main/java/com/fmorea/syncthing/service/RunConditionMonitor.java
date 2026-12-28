@@ -29,7 +29,12 @@ import com.fmorea.syncthing.R;
 import com.fmorea.syncthing.SyncthingApp;
 import com.fmorea.syncthing.util.JobUtils;
 
+import java.net.Inet4Address;
+import java.net.InetAddress;
+import java.net.NetworkInterface;
+import java.util.Enumeration;
 import java.util.HashSet;
+import java.util.Locale;
 import java.util.Set;
 
 import javax.inject.Inject;
@@ -678,6 +683,13 @@ public class RunConditionMonitor {
             }
         }
 
+        // Run when this device is acting as a Wi-Fi hotspot / SoftAP (even offline without mobile data).
+        if (mPreferences.getBoolean(Constants.PREF_RUN_ON_WIFI, true) && isHotspotActive()) {
+            LogV("decideShouldRun: isHotspotActive");
+            mRunDecisionExplanation += "\n" + res.getString(R.string.reason_on_wifi);
+            return true;
+        }
+
         // Run in flight mode.
         if (prefRunInFlightMode && isFlightMode()) {
             LogV("decideShouldRun: prefRunInFlightMode && isFlightMode");
@@ -884,6 +896,49 @@ public class RunConditionMonitor {
                     }
                 }
             }
+        }
+        return false;
+    }
+
+    /**
+     * Detects if this device is currently hosting a Wi-Fi hotspot (SoftAP) or USB tethering interface
+     * with a site-local IPv4 address. Android does not expose SoftAP under TRANSPORT_WIFI.
+     */
+    private boolean isHotspotActive() {
+        try {
+            Enumeration<NetworkInterface> interfaces = NetworkInterface.getNetworkInterfaces();
+            if (interfaces == null) {
+                return false;
+            }
+            while (interfaces.hasMoreElements()) {
+                NetworkInterface intf = interfaces.nextElement();
+                if (!intf.isUp() || intf.isLoopback()) {
+                    continue;
+                }
+                String name = intf.getName();
+                if (name == null) {
+                    continue;
+                }
+                String lower = name.toLowerCase(Locale.ROOT);
+                boolean isApInterface = lower.startsWith("ap")
+                        || lower.startsWith("swlan")
+                        || lower.startsWith("softap")
+                        || lower.startsWith("rndis")
+                        || lower.equals("wlan1")
+                        || lower.equals("wlan2");
+                if (!isApInterface) {
+                    continue;
+                }
+                Enumeration<InetAddress> addrs = intf.getInetAddresses();
+                while (addrs.hasMoreElements()) {
+                    InetAddress addr = addrs.nextElement();
+                    if (addr instanceof Inet4Address && !addr.isLoopbackAddress() && addr.isSiteLocalAddress()) {
+                        return true;
+                    }
+                }
+            }
+        } catch (Exception e) {
+            Log.w(TAG, "isHotspotActive check failed", e);
         }
         return false;
     }

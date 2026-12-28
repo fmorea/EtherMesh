@@ -1,16 +1,27 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <color name="primary">#03A9F4</color>
-    <color name="primary_dark">#0288D1</color>
-    <color name="accent">#FFC107</color>
-    <color name="divider">#1F000000</color>
+    <!-- Morea Platform palette (https://fmorea.github.io/) -->
+    <color name="primary">#2563EB</color>
+    <color name="primary_dark">#1D4ED8</color>
+    <color name="accent">#B00000</color>
+    <color name="divider">#E2E8F0</color>
 
-    <color name="text_red">#ffff4444</color>
-    <color name="text_blue">#ff33b5e5</color>
-    <color name="text_green">#ff99cc00</color>
-    <color name="text_purple">#9c27b0</color>
-    <color name="text_orange">#ff9800</color>
-    <color name="light_grey">#cccccc</color>
+    <color name="morea_crimson">#B00000</color>
+    <color name="morea_blue">#2563EB</color>
+    <color name="morea_blue_dark">#1D4ED8</color>
+    <color name="morea_blue_tint">#EFF6FF</color>
+    <color name="morea_slate_bg">#F8FAFC</color>
+    <color name="morea_slate_text">#1E293B</color>
+    <color name="morea_slate_muted">#64748B</color>
+    <color name="morea_success">#059669</color>
+    <color name="morea_error">#DC2626</color>
+
+    <color name="text_red">#DC2626</color>
+    <color name="text_blue">#2563EB</color>
+    <color name="text_green">#059669</color>
+    <color name="text_purple">#7D123D</color>
+    <color name="text_orange">#FF9800</color>
+    <color name="light_grey">#CBD5E1</color>
     <color name="chess_green_dark">#2e7d32</color>
     <color name="chess_board_light">#f0d9b5</color>
     <color name="chess_board_dark">#b58863</color>

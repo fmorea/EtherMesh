@@ -86,14 +86,7 @@ public class PhotoShootActivity extends ThemedAppCompatActivity {
 
         mBtnGrantStoragePerm = (Button) findViewById(R.id.btnGrantStoragePerm);
         if (mBtnGrantStoragePerm != null) {
-            mBtnGrantStoragePerm.setOnClickListener(new View.OnClickListener() {
-                @Override
-                public void onClick(View v) {
-                    if (!PermissionUtil.haveStoragePermission(PhotoShootActivity.this)) {
-                        PermissionUtil.requestStoragePermission(PhotoShootActivity.this, REQUEST_WRITE_STORAGE);
-                    }
-                }
-            });
+            mBtnGrantStoragePerm.setVisibility(View.GONE);
         }
 
         mBtnGrantCameraPerm = (Button) findViewById(R.id.btnGrantCameraPerm);

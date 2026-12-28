@@ -1,9 +1,15 @@
 package com.fmorea.syncthing.syncthing
 
 import android.app.Application
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import androidx.localbroadcastmanager.content.LocalBroadcastManager
 import com.fmorea.syncthing.service.Constants
+import com.fmorea.syncthing.service.HotspotDiscoveryManager
 import com.fmorea.syncthing.service.SyncthingService
 import kotlinx.coroutines.flow.*
 import androidx.lifecycle.LiveData
@@ -17,6 +23,7 @@ import com.fmorea.syncthing.service.RestApi
 import android.util.Log
 import com.fmorea.syncthing.R
 import java.io.File
+import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.*
 import java.security.PrivateKey
 
@@ -29,7 +36,26 @@ enum class FileSortMode {
 }
 
 class LinkThingViewModel(application: Application) : AndroidViewModel(application) {
-    
+
+    companion object {
+        val SYSTEM_EXTENSIONS = setOf("msg", "ack", "mail", "net", "info", "ban", "request", "cal", "chess")
+
+        // Profile avatars: <deviceId>_<discloserId>_<timestamp>.(jpg|jpeg|png|webp)
+        // or legacy <deviceId>.(jpg|jpeg|png|webp)
+        private val PROFILE_AVATAR_REGEX = Regex(
+            "^(?:[A-Z0-9]{7}-){7}[A-Z0-9]{7}(?:_(?:[A-Z0-9]{7}-){7}[A-Z0-9]{7}_\\d+)?\\.(?:jpg|jpeg|png|webp)$",
+            RegexOption.IGNORE_CASE
+        )
+
+        fun isEtherMeshSystemFile(file: File): Boolean {
+            val name = file.name
+            if (name.startsWith(".") || name.contains(".syncthing.")) return true
+            if (file.isDirectory) return false
+            if (file.extension.lowercase() in SYSTEM_EXTENSIONS) return true
+            return PROFILE_AVATAR_REGEX.matches(name)
+        }
+    }
+
     private val prefs = PreferenceManager.getDefaultSharedPreferences(application)
     private val configRouter = ConfigRouter(application)
     private var restApi: RestApi? = null
@@ -127,17 +153,39 @@ class LinkThingViewModel(application: Application) : AndroidViewModel(applicatio
     val localDevice: StateFlow<Device?> = _localDevice
 
     private val _syncthingDiscoveredIds = MutableStateFlow<Set<String>>(emptySet())
+    private val _hotspotDiscoveredPeers = MutableStateFlow<Map<String, String>>(emptyMap())
+    private val lastAppliedHotspotAddresses = ConcurrentHashMap<String, String>()
     private val toastedDiscoveryIds = mutableSetOf<String>()
+
+    private val peerDiscoveredReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action != HotspotDiscoveryManager.ACTION_PEER_DISCOVERED) return
+            val peerId = intent.getStringExtra(HotspotDiscoveryManager.EXTRA_DEVICE_ID)
+            val directAddr = intent.getStringExtra(HotspotDiscoveryManager.EXTRA_DIRECT_ADDRESS)
+            if (!peerId.isNullOrBlank() && !directAddr.isNullOrBlank()) {
+                _hotspotDiscoveredPeers.update { current ->
+                    if (current[peerId] == directAddr) current else current + (peerId to directAddr)
+                }
+                viewModelScope.launch(Dispatchers.IO) {
+                    applyDiscoveredHotspotPeer(peerId, directAddr)
+                    refreshFriends()
+                }
+            } else {
+                refreshFriends()
+            }
+        }
+    }
 
     val discoveredDevices: StateFlow<Set<String>> = combine(
         repository.beaconDeviceIds,
         _friends,
         localDevice,
-        _syncthingDiscoveredIds
-    ) { beaconIds, currentFriends, local, stDiscoveredIds ->
+        _syncthingDiscoveredIds,
+        _hotspotDiscoveredPeers
+    ) { beaconIds, currentFriends, local, stDiscoveredIds, hotspotPeers ->
         val friendIds = currentFriends.map { it.deviceID }.toSet()
         val myId = local?.deviceID ?: prefsLocalDeviceId
-        (beaconIds + stDiscoveredIds).filter { it != myId && it !in friendIds }.toSet()
+        (beaconIds + stDiscoveredIds + hotspotPeers.keys).filter { it != myId && it !in friendIds }.toSet()
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptySet())
 
     private val _syncStatus = MutableStateFlow("Offline")
@@ -145,12 +193,15 @@ class LinkThingViewModel(application: Application) : AndroidViewModel(applicatio
 
     private val _vaultCurrentPath = MutableStateFlow<File?>(null)
     private val _vaultCategory = MutableStateFlow<String?>(null)
+    private val _showSystemFiles = MutableStateFlow(false)
+    val showSystemFiles: StateFlow<Boolean> = _showSystemFiles
 
     val vaultFiles: StateFlow<List<File>> = combine(
         _vaultCurrentPath,
         _vaultCategory,
-        repository.profilesVersion
-    ) { path, category, _ ->
+        repository.profilesVersion,
+        _showSystemFiles
+    ) { path, category, _, showSystem ->
         val root = getRootDir()
         val targetPath = path ?: root
         val myId = getLocalDeviceId()
@@ -164,15 +215,24 @@ class LinkThingViewModel(application: Application) : AndroidViewModel(applicatio
             when (category) {
                 labelNet -> root.listFiles { _, name -> name.lowercase().endsWith(".net") }?.toList() ?: emptyList()
                 labelProfile -> root.listFiles { _, name -> name.lowercase().endsWith(".info") }?.toList() ?: emptyList()
-                labelComm -> root.walkTopDown().filter { it.isFile && (it.extension.lowercase() == "msg" || it.extension.lowercase() == "ack" || it.extension.lowercase() == "mail") }.toList()
+                labelComm -> root.walkTopDown()
+                    .onEnter { !it.name.startsWith(".") }
+                    .filter { it.isFile && (it.extension.lowercase() == "msg" || it.extension.lowercase() == "ack" || it.extension.lowercase() == "mail") }
+                    .toList()
                 labelMedia -> {
-                    val special = listOf("msg", "ack", "net", "info", "mail")
-                    root.walkTopDown().filter { it.isFile && it.extension.lowercase() !in special }.toList()
+                    root.walkTopDown()
+                        .onEnter { !it.name.startsWith(".") }
+                        .filter { it.isFile && !isEtherMeshSystemFile(it) }
+                        .toList()
                 }
-                else -> root.walkTopDown().filter { it.isFile || it.isDirectory }.toList()
+                else -> root.walkTopDown()
+                    .onEnter { showSystem || !isEtherMeshSystemFile(it) }
+                    .filter { (it.isFile || it.isDirectory) && (showSystem || !isEtherMeshSystemFile(it)) }
+                    .toList()
             }
         } else {
-            targetPath.listFiles()?.toList() ?: emptyList()
+            val entries = targetPath.listFiles()?.toList() ?: emptyList()
+            if (showSystem) entries else entries.filterNot { isEtherMeshSystemFile(it) }
         }
 
         rawList.filter { file ->
@@ -241,8 +301,7 @@ class LinkThingViewModel(application: Application) : AndroidViewModel(applicatio
                 }
                 labelMedia -> {
                     val ext = file.extension.lowercase()
-                    val special = listOf("msg", "ack", "net", "info")
-                    val isMedia = ext !in special && !file.isDirectory
+                    val isMedia = !file.isDirectory && !isEtherMeshSystemFile(file)
                     if (!isMedia) false
                     else if (mediaF == "All") true 
                     else ext == mediaF.removePrefix(".")
@@ -290,8 +349,7 @@ class LinkThingViewModel(application: Application) : AndroidViewModel(applicatio
         val labelMedia = getApplication<Application>().getString(R.string.category_media)
         if (category != labelMedia) emptyList()
         else {
-            val special = listOf("msg", "ack", "net", "info")
-            files.filter { it.isFile && it.extension.lowercase() !in special }
+            files.filter { it.isFile && !isEtherMeshSystemFile(it) }
                 .map { "." + it.extension.lowercase() }
                 .distinct()
                 .sorted()
@@ -300,6 +358,7 @@ class LinkThingViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun setVaultPath(path: File?) { _vaultCurrentPath.value = path }
     fun setVaultCategory(category: String?) { _vaultCategory.value = category }
+    fun setShowSystemFiles(show: Boolean) { _showSystemFiles.value = show }
     fun setVaultSearchQuery(q: String) { _vaultSearchQuery.value = q }
     fun setVaultSortMode(m: FileSortMode) { _vaultSortMode.value = m }
     fun setVaultRegexSearch(b: Boolean) { _isRegexSearch.value = b }
@@ -340,6 +399,11 @@ class LinkThingViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     init {
+        LocalBroadcastManager.getInstance(application).registerReceiver(
+            peerDiscoveredReceiver,
+            IntentFilter(HotspotDiscoveryManager.ACTION_PEER_DISCOVERED)
+        )
+
         viewModelScope.launch(Dispatchers.IO) {
             UserProfile.migrateLegacyProfiles(repository.rootDir)
             val loadedProfile = UserProfile.load(prefsLocalDeviceId, prefsLocalDeviceId, repository.rootDir)
@@ -362,14 +426,18 @@ class LinkThingViewModel(application: Application) : AndroidViewModel(applicatio
             }
         }
 
-        // Auto-discovery from mesh beacons
-        viewModelScope.launch {
+        // Auto-discovery from mesh beacons, Syncthing local discovery, and hotspot unicast probes
+        viewModelScope.launch(Dispatchers.IO) {
             discoveredDevices.collect { discovered ->
                 if (discovered.isNotEmpty()) {
                     val api = restApi
                     if (api != null && api.isConfigLoaded) {
+                        val bannedIds = repository.bannedDeviceIds.value
+                        val hotspotPeers = _hotspotDiscoveredPeers.value
                         discovered.forEach { id ->
-                            addFriend(id)
+                            if (id !in bannedIds) {
+                                addFriendInternal(api, id, hotspotPeers[id])
+                            }
                         }
                     }
                 }
@@ -632,24 +700,57 @@ class LinkThingViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun addFriend(deviceId: String) {
         val api = restApi ?: return
-        addFriendInternal(api, deviceId)
+        addFriendInternal(api, deviceId, _hotspotDiscoveredPeers.value[deviceId])
         refreshFriends()
     }
 
-    private fun addFriendInternal(api: RestApi, deviceId: String) {
-        val currentFriends = api.getDevices(true)
-        val hasIntroducer = currentFriends.any { it.introducer }
-        
+    private fun applyDiscoveredHotspotPeer(deviceId: String, directAddress: String) {
+        val api = restApi ?: return
+        if (!api.isConfigLoaded) return
+        if (deviceId == prefsLocalDeviceId) return
+        if (deviceId in repository.bannedDeviceIds.value) return
+        if (lastAppliedHotspotAddresses[deviceId] == directAddress) return
+        addFriendInternal(api, deviceId, directAddress)
+        lastAppliedHotspotAddresses[deviceId] = directAddress
+    }
+
+    private fun addFriendInternal(api: RestApi, deviceId: String, directAddress: String? = null) {
+        val currentDevices = api.getDevices(true)
+        val existing = currentDevices.find { it.deviceID == deviceId }
+        if (existing != null) {
+            if (!directAddress.isNullOrBlank()) {
+                val updatedAddresses = LinkedHashSet<String>()
+                updatedAddresses.add(directAddress)
+                existing.addresses?.forEach { addr ->
+                    if (!addr.isNullOrBlank()) {
+                        updatedAddresses.add(addr)
+                    }
+                }
+                updatedAddresses.add("dynamic")
+                if (existing.addresses == null || existing.addresses.toSet() != updatedAddresses) {
+                    existing.addresses = updatedAddresses.toList()
+                    configRouter.updateDevice(api, existing)
+                }
+                lastAppliedHotspotAddresses[deviceId] = directAddress
+            }
+            ensureFolderExists(api)
+            return
+        }
+
+        val hasIntroducer = currentDevices.any { it.introducer }
         val device = Device()
         device.deviceID = deviceId
         device.name = if (Constants.isBootstrapId(deviceId)) "EtherMesh Bootstrapper" else "Amico (${deviceId.take(7)})"
-        device.addresses = listOf("dynamic")
+        device.addresses = if (!directAddress.isNullOrBlank()) listOf(directAddress, "dynamic") else listOf("dynamic")
         device.autoAcceptFolders = true
-        
+
         // Stabilize: Only one device should be the introducer in the mesh to avoid endless gossip loops
         device.introducer = !hasIntroducer
 
         configRouter.updateDevice(api, device)
+        if (!directAddress.isNullOrBlank()) {
+            lastAppliedHotspotAddresses[deviceId] = directAddress
+        }
         ensureFolderExists(api)
     }
 
@@ -819,5 +920,12 @@ class LinkThingViewModel(application: Application) : AndroidViewModel(applicatio
             if (api.isConfigLoaded) { api.rescanAll(); refreshFriends(); repository.refresh() }
         }
     }
-    override fun onCleared() { super.onCleared(); repository.stop() }
+    override fun onCleared() {
+        super.onCleared()
+        try {
+            LocalBroadcastManager.getInstance(getApplication()).unregisterReceiver(peerDiscoveredReceiver)
+        } catch (_: Exception) {
+        }
+        repository.stop()
+    }
 }

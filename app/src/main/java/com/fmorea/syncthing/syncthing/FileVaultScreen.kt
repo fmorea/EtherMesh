@@ -77,7 +77,8 @@ fun FileVaultScreen(
     val commSubFilter by viewModel.commSubFilter.collectAsStateWithLifecycle()
     val mediaSubFilter by viewModel.mediaSubFilter.collectAsStateWithLifecycle()
     val availableExtensions by viewModel.availableMediaExtensions.collectAsStateWithLifecycle()
-    
+    val showSystemFiles by viewModel.showSystemFiles.collectAsStateWithLifecycle()
+
     var showExtensions by remember { mutableStateOf(true) }
     var gridColumns by remember { mutableStateOf(4) }
     var gridRowSpacing by remember { mutableStateOf(16) }
@@ -859,6 +860,14 @@ fun FileVaultScreen(
                         Switch(
                             checked = showExtensions,
                             onCheckedChange = { showExtensions = it }
+                        )
+                    }
+
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("Mostra file di sistema", modifier = Modifier.weight(1f))
+                        Switch(
+                            checked = showSystemFiles,
+                            onCheckedChange = { viewModel.setShowSystemFiles(it) }
                         )
                     }
                 }

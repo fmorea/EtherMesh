@@ -15,6 +15,7 @@ import android.text.TextUtils;
 import android.util.Log;
 
 import androidx.core.util.Consumer;
+import androidx.localbroadcastmanager.content.LocalBroadcastManager;
 
 import com.annimon.stream.Stream;
 // import com.google.gson.Gson;
@@ -214,6 +215,10 @@ public class EventProcessor implements  Runnable, RestApi.OnReceiveEventListener
                 );
                 break;
             case "DeviceDiscovered":
+                LogV("Event DeviceDiscovered, data " + event.data);
+                LocalBroadcastManager.getInstance(mContext)
+                        .sendBroadcast(new Intent(HotspotDiscoveryManager.ACTION_PEER_DISCOVERED));
+                break;
             case "DownloadProgress":
             case "FolderScanProgress":
             case "FolderWatchStateChanged":
