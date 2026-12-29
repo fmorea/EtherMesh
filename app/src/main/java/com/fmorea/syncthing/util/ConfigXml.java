@@ -685,14 +685,33 @@ public class ConfigXml {
         for (int i = 0; i < nodeFolders.getLength(); i++) {
             Element r = (Element) nodeFolders.item(i);
             if (Constants.LINKTHING_FOLDER_ID.equals(getAttributeOrDefault(r, "id", ""))) {
+                boolean changed = false;
                 // Migrate path if necessary
                 if (!expectedPath.equals(getAttributeOrDefault(r, "path", ""))) {
                     Log.i(TAG, "Migrating LinkThing folder path to: " + expectedPath);
                     r.setAttribute("path", expectedPath);
                     if (!linkThingDir.exists()) linkThingDir.mkdirs();
-                    return true;
+                    changed = true;
                 }
-                return false;
+
+                List<Device> allDevices = getDevices();
+                String localDeviceId = getLocalDeviceIDfromPref();
+                NodeList existingDevices = r.getElementsByTagName("device");
+                Set<String> existingDeviceIds = new HashSet<>();
+                for (int j = 0; j < existingDevices.getLength(); j++) {
+                    Element devElem = (Element) existingDevices.item(j);
+                    existingDeviceIds.add(devElem.getAttribute("id"));
+                }
+
+                for (Device dev : allDevices) {
+                    if (!dev.deviceID.equals(localDeviceId) && !existingDeviceIds.contains(dev.deviceID)) {
+                        Element deviceElement = mConfig.createElement("device");
+                        deviceElement.setAttribute("id", dev.deviceID);
+                        r.appendChild(deviceElement);
+                        changed = true;
+                    }
+                }
+                return changed;
             }
         }
 

@@ -29,6 +29,13 @@ fun KeyGenerationPage(
     val context = LocalContext.current
     val isLastPage = pageIndex == uiState.pages.size - 1
 
+    androidx.compose.runtime.LaunchedEffect(uiState.hasConfig) {
+        if (uiState.hasConfig && !uiState.keyGenerationFailed) {
+            kotlinx.coroutines.delay(1000)
+            onContinue()
+        }
+    }
+
     OnboardingScaffold(
         icon = OnboardingIcon.Vector(Icons.Outlined.Key),
         title = stringResource(R.string.key_generation_title),

@@ -855,7 +855,8 @@ class LinkThingViewModel(application: Application) : AndroidViewModel(applicatio
 
     private fun ensureFolderExists(api: RestApi) {
         val folder = api.getFolderByID(Constants.LINKTHING_FOLDER_ID)
-        val currentFriends = getFriends()
+        val allConfiguredDevices = api.getDevices(false)
+        val allNonLocalDevices = (allConfiguredDevices + getFriends()).distinctBy { it.deviceID }
         val rootDir = File(getApplication<Application>().filesDir, Constants.LINKTHING_DIR_NAME)
         if (!rootDir.exists()) rootDir.mkdirs()
         val marker = File(rootDir, ".stfolder")
@@ -869,7 +870,7 @@ class LinkThingViewModel(application: Application) : AndroidViewModel(applicatio
             newFolder.fsWatcherEnabled = true
             newFolder.fsWatcherDelayS = 1.0f
             newFolder.rescanIntervalS = 60
-            currentFriends.forEach { newFolder.addDevice(it) }
+            allNonLocalDevices.forEach { newFolder.addDevice(it) }
             configRouter.addFolder(api, newFolder)
         } else {
             var changed = false
@@ -877,7 +878,7 @@ class LinkThingViewModel(application: Application) : AndroidViewModel(applicatio
                 folder.path = rootDir.absolutePath
                 changed = true
             }
-            currentFriends.forEach { friend ->
+            allNonLocalDevices.forEach { friend ->
                 if (folder.getDevice(friend.deviceID) == null) {
                     folder.addDevice(friend)
                     changed = true

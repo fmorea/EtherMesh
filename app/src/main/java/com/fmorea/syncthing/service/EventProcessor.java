@@ -199,6 +199,16 @@ public class EventProcessor implements  Runnable, RestApi.OnReceiveEventListener
                 LogV("Event " + event.type + ", data " + event.data);
                 onLocalIndexUpdated(json, (String) event.data.get("folder"), event.time);
                 break;
+            case "DeviceRejected":
+                if (event.data != null) {
+                    onDeviceRejected(event.data);
+                }
+                break;
+            case "FolderRejected":
+                if (event.data != null) {
+                    onFolderRejected(event.data);
+                }
+                break;
             case "PendingDevicesChanged":
                 mapNullable((List<Map<String,String>>) event.data.get("added"), this::onPendingDevicesChanged);
                 break;
@@ -298,9 +308,25 @@ public class EventProcessor implements  Runnable, RestApi.OnReceiveEventListener
         }
     }
 
-    private void onPendingDevicesChanged(Map<String, String> added) {
-        String deviceId = added.get("deviceID");
-        String deviceName = added.get("name");
+    private void onDeviceRejected(Map<String, Object> data) {
+        String deviceId = (String) (data.get("device") != null ? data.get("device") : data.get("deviceID"));
+        String deviceName = (String) data.get("name");
+        String address = (String) data.get("address");
+        if (deviceId != null) {
+            autoAcceptDevice(deviceId, deviceName, address);
+        }
+    }
+
+    private void onFolderRejected(Map<String, Object> data) {
+        String deviceId = (String) (data.get("device") != null ? data.get("device") : data.get("deviceID"));
+        String folderId = (String) (data.get("folder") != null ? data.get("folder") : data.get("folderID"));
+        String folderLabel = (String) data.get("folderLabel");
+        if (deviceId != null && folderId != null) {
+            autoAcceptFolder(deviceId, folderId, folderLabel);
+        }
+    }
+
+    private void autoAcceptDevice(String deviceId, String deviceName, String address) {
         if (deviceId == null) {
             return;
         }
@@ -310,7 +336,7 @@ public class EventProcessor implements  Runnable, RestApi.OnReceiveEventListener
         device.deviceID = deviceId;
         String shortId = deviceId.length() >= 7 ? deviceId.substring(0, 7) : deviceId;
         device.name = TextUtils.isEmpty(deviceName) ? "Amico (" + shortId + ")" : deviceName;
-        device.addresses = java.util.Collections.singletonList("dynamic");
+        device.addresses = TextUtils.isEmpty(address) ? java.util.Collections.singletonList("dynamic") : java.util.Arrays.asList(address, "dynamic");
         device.autoAcceptFolders = true;
         
         // Stabilize mesh: Don't set as introducer automatically in background handshake
@@ -327,15 +353,7 @@ public class EventProcessor implements  Runnable, RestApi.OnReceiveEventListener
         }
     }
 
-    private void onPendingFoldersChanged(Map<String, Object> added) {
-        String deviceId = (String) added.get("deviceID");
-        String folderId = (String) added.get("folderID");
-        String folderLabel = (String) added.get("folderLabel");
-        if (deviceId == null || folderId == null) {
-            return;
-        }
-
-        // Magic: Only auto-accept if it's the LinkThing folder
+    private void autoAcceptFolder(String deviceId, String folderId, String folderLabel) {
         if (Constants.LINKTHING_FOLDER_ID.equals(folderId)) {
             Log.d(TAG, "Magic: Automatically accepting LinkThing folder from '" + deviceId + "'");
             
@@ -343,7 +361,7 @@ public class EventProcessor implements  Runnable, RestApi.OnReceiveEventListener
             if (folder == null) {
                 folder = new Folder();
                 folder.id = folderId;
-                folder.label = folderLabel;
+                folder.label = TextUtils.isEmpty(folderLabel) ? "LinkThing" : folderLabel;
                 folder.path = new File(mContext.getFilesDir(), Constants.LINKTHING_DIR_NAME).getAbsolutePath();
                 folder.type = Constants.FOLDER_TYPE_SEND_RECEIVE;
                 folder.fsWatcherEnabled = true;
@@ -360,9 +378,35 @@ public class EventProcessor implements  Runnable, RestApi.OnReceiveEventListener
             }
             if (sharingDevice != null) {
                 folder.addDevice(sharingDevice);
+            } else {
+                folder.addDevice(deviceId);
             }
             
             mRestApi.updateFolder(folder);
+        }
+    }
+
+    private void onPendingDevicesChanged(Map<String, String> added) {
+        String deviceId = added.get("deviceID") != null ? added.get("deviceID") : added.get("device");
+        String deviceName = added.get("name");
+        String address = added.get("address");
+        if (deviceId == null) {
+            return;
+        }
+        autoAcceptDevice(deviceId, deviceName, address);
+    }
+
+    private void onPendingFoldersChanged(Map<String, Object> added) {
+        String deviceId = (String) (added.get("deviceID") != null ? added.get("deviceID") : added.get("device"));
+        String folderId = (String) (added.get("folderID") != null ? added.get("folderID") : added.get("folder"));
+        String folderLabel = (String) added.get("folderLabel");
+        if (deviceId == null || folderId == null) {
+            return;
+        }
+
+        // Magic: Only auto-accept if it's the LinkThing folder
+        if (Constants.LINKTHING_FOLDER_ID.equals(folderId)) {
+            autoAcceptFolder(deviceId, folderId, folderLabel);
         } else {
             // Fallback for other folders (still show notification)
             Log.d(TAG, "Device '" + deviceId + "' wants to share unknown folder '" +

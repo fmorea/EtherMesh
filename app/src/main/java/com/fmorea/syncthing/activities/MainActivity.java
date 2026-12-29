@@ -201,9 +201,11 @@ public class MainActivity extends SyncthingActivity implements SyncthingService.
 
     private boolean hasProfile() {
         String myId = mPreferences.getString(Constants.PREF_LOCAL_DEVICE_ID, "");
-        if (myId.isEmpty()) return true; // Can't check if no ID yet, will be handled in onboarding
+        if (myId.isEmpty()) return false;
         java.io.File rootDir = new java.io.File(getFilesDir(), Constants.LINKTHING_DIR_NAME);
-        return com.fmorea.syncthing.syncthing.UserProfile.Companion.exists(myId, rootDir);
+        if (!com.fmorea.syncthing.syncthing.UserProfile.Companion.exists(myId, rootDir)) return false;
+        com.fmorea.syncthing.syncthing.UserProfile profile = com.fmorea.syncthing.syncthing.UserProfile.Companion.load(myId, myId, rootDir);
+        return !profile.getFirstName().trim().isEmpty() || !profile.getLastName().trim().isEmpty();
     }
 
     @Override

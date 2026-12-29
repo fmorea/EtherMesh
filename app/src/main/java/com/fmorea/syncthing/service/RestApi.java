@@ -357,12 +357,21 @@ public class RestApi {
                 if (pendingDevice.time == null) {
                     continue;
                 }
-                Log.d(TAG, "ORCC: resultDeviceId = " + resultDeviceId + "('" + pendingDevice.name + "')");
-                mNotificationHandler.showDeviceConnectNotification(
-                    resultDeviceId,
-                    pendingDevice.name,
-                    pendingDevice.address
-                );
+                Log.d(TAG, "ORCC: Auto-accepting pending resultDeviceId = " + resultDeviceId + "('" + pendingDevice.name + "')");
+                Device d = new Device();
+                d.deviceID = resultDeviceId;
+                String shortId = resultDeviceId.length() >= 7 ? resultDeviceId.substring(0, 7) : resultDeviceId;
+                d.name = TextUtils.isEmpty(pendingDevice.name) ? "Amico (" + shortId + ")" : pendingDevice.name;
+                d.addresses = TextUtils.isEmpty(pendingDevice.address) ? java.util.Collections.singletonList("dynamic") : java.util.Arrays.asList(pendingDevice.address, "dynamic");
+                d.autoAcceptFolders = true;
+                d.introducer = false;
+                updateDevice(d);
+
+                Folder linkThingFolder = getFolderByID(Constants.LINKTHING_FOLDER_ID);
+                if (linkThingFolder != null) {
+                    linkThingFolder.addDevice(d);
+                    updateFolder(linkThingFolder);
+                }
             }
         }, error -> {});
         new GetRequest(mContext, mUrl, GetRequest.URI_PENDING_FOLDERS, mApiKey, null, result -> {
@@ -401,24 +410,51 @@ public class RestApi {
                     }
                     final PendingFolder pendingFolder = mGson.fromJson(offeredByEntry.getValue(), PendingFolder.class);
                     Log.d(TAG, "ORCC: resultFolderId = " + resultFolderId + "('" + pendingFolder.label + "')");
-                    com.annimon.stream.Optional<Device> matchingDevice = Stream.of(getDevices(false))
-                            .filter(d -> d.deviceID.equals(offeredByDeviceId))
-                            .findFirst();
-                    String deviceDisplayName = matchingDevice.isPresent()
-                            ? matchingDevice.get().getDisplayName()
-                            : offeredByDeviceId.substring(0, 7);
+                    if (Constants.LINKTHING_FOLDER_ID.equals(resultFolderId)) {
+                        Log.d(TAG, "ORCC: Auto-accepting pending LinkThing folder from " + offeredByDeviceId);
+                        Folder linkThingFolder = getFolderByID(resultFolderId);
+                        if (linkThingFolder == null) {
+                            linkThingFolder = new Folder();
+                            linkThingFolder.id = resultFolderId;
+                            linkThingFolder.label = TextUtils.isEmpty(pendingFolder.label) ? "LinkThing" : pendingFolder.label;
+                            linkThingFolder.path = new File(mContext.getFilesDir(), Constants.LINKTHING_DIR_NAME).getAbsolutePath();
+                            linkThingFolder.type = Constants.FOLDER_TYPE_SEND_RECEIVE;
+                            linkThingFolder.fsWatcherEnabled = true;
+                            linkThingFolder.fsWatcherDelayS = 1.0f;
+                        }
+                        Device sharingDevice = null;
+                        for (Device dev : getDevices(false)) {
+                            if (dev.deviceID.equals(offeredByDeviceId)) {
+                                sharingDevice = dev;
+                                break;
+                            }
+                        }
+                        if (sharingDevice != null) {
+                            linkThingFolder.addDevice(sharingDevice);
+                        } else {
+                            linkThingFolder.addDevice(offeredByDeviceId);
+                        }
+                        updateFolder(linkThingFolder);
+                    } else {
+                        com.annimon.stream.Optional<Device> matchingDevice = Stream.of(getDevices(false))
+                                .filter(d -> d.deviceID.equals(offeredByDeviceId))
+                                .findFirst();
+                        String deviceDisplayName = matchingDevice.isPresent()
+                                ? matchingDevice.get().getDisplayName()
+                                : offeredByDeviceId.substring(0, 7);
 
-                    Boolean isNewFolder = Stream.of(getFolders())
-                            .noneMatch(f -> f.id.equals(resultFolderId));
-                    mNotificationHandler.showFolderShareNotification(
-                        offeredByDeviceId,
-                        deviceDisplayName,
-                        resultFolderId,
-                        pendingFolder.label,
-                        pendingFolder.receiveEncrypted,
-                        pendingFolder.remoteEncrypted,
-                        isNewFolder
-                    );
+                        Boolean isNewFolder = Stream.of(getFolders())
+                                .noneMatch(f -> f.id.equals(resultFolderId));
+                        mNotificationHandler.showFolderShareNotification(
+                            offeredByDeviceId,
+                            deviceDisplayName,
+                            resultFolderId,
+                            pendingFolder.label,
+                            pendingFolder.receiveEncrypted,
+                            pendingFolder.remoteEncrypted,
+                            isNewFolder
+                        );
+                    }
                 }
             }
         }, error -> {});

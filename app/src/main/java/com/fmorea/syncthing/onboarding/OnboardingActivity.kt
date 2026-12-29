@@ -155,9 +155,7 @@ class OnboardingActivity : ThemedAppCompatActivity() {
         val haveNotificationPermission = haveNotificationPermission()
         val haveCameraPermission = haveCameraPermission()
         val haveConfig = checkForParseableConfig()
-        val myId = prefs.getString(Constants.PREF_LOCAL_DEVICE_ID, "") ?: ""
-        val rootDir = File(filesDir, Constants.LINKTHING_DIR_NAME)
-        val hasProfile = myId.isNotBlank() && UserProfile.exists(myId, rootDir)
+        val hasProfile = isProfileComplete()
 
         // On recreation (e.g. rotation) restore the entire previous UI state so nothing resets,
         // including the page set, which is decided once and must stay stable for the whole flow.
@@ -334,6 +332,15 @@ class OnboardingActivity : ThemedAppCompatActivity() {
         }
     }
 
+    private fun isProfileComplete(): Boolean {
+        val myId = prefs.getString(Constants.PREF_LOCAL_DEVICE_ID, "") ?: ""
+        if (myId.isBlank()) return false
+        val rootDir = File(filesDir, Constants.LINKTHING_DIR_NAME)
+        if (!UserProfile.exists(myId, rootDir)) return false
+        val profile = UserProfile.load(myId, myId, rootDir)
+        return profile.firstName.isNotBlank() || profile.lastName.isNotBlank()
+    }
+
     private fun refreshPermissionState() {
         uiState = uiState.copy(
             hasIgnoreDozePermission = haveIgnoreDozePermission(),
@@ -341,6 +348,7 @@ class OnboardingActivity : ThemedAppCompatActivity() {
             hasNotificationPermission = haveNotificationPermission(),
             hasCameraPermission = haveCameraPermission(),
             hasConfig = checkForParseableConfig(),
+            hasProfile = isProfileComplete(),
         )
     }
 

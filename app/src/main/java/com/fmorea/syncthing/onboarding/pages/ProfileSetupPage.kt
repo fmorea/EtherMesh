@@ -51,18 +51,20 @@ fun ProfileSetupPage(
         pageIndex = pageIndex,
         pageCount = uiState.pages.size,
         nextLabel = stringResource(R.string.cont),
+        nextEnabled = firstName.isNotBlank() || lastName.isNotBlank(),
         requestTvFocus = requestTvFocus,
         onBack = onBack,
         onNext = {
-            if (myId.isNotBlank()) {
-                val currentProfile = UserProfile.load(myId, myId, rootDir)
+            val myIdToUse = if (myId.isNotBlank()) myId else prefs.getString(Constants.PREF_LOCAL_DEVICE_ID, "") ?: ""
+            if (myIdToUse.isNotBlank()) {
+                val currentProfile = UserProfile.load(myIdToUse, myIdToUse, rootDir)
                 val newProfile = currentProfile.copy(
-                    firstName = firstName,
-                    lastName = lastName,
-                    phoneNumber = phoneNumber.ifBlank { null },
-                    discloserId = myId
+                    firstName = firstName.trim(),
+                    lastName = lastName.trim(),
+                    phoneNumber = phoneNumber.trim().ifBlank { null },
+                    discloserId = myIdToUse
                 )
-                UserProfile.save(newProfile, myId, rootDir)
+                UserProfile.save(newProfile, myIdToUse, rootDir)
             }
             onContinue()
         },
