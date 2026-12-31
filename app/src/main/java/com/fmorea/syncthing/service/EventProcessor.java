@@ -118,16 +118,20 @@ public class EventProcessor implements  Runnable, RestApi.OnReceiveEventListener
                 }
                 break;
             case "DeviceConnected":
+                String connectedId = (String) event.data.get("id");
                 mRestApi.updateRemoteDeviceConnected(
-                        (String) event.data.get("id"),          // deviceId
+                        connectedId,          // deviceId
                         true
                 );
+                emitPeerSyncEvent("connected", connectedId, null, -1, -1, null, null);
                 break;
             case "DeviceDisconnected":
+                String disconnectedId = (String) event.data.get("id");
                 mRestApi.updateRemoteDeviceConnected(
-                        (String) event.data.get("id"),          // deviceId
+                        disconnectedId,          // deviceId
                         false
                 );
+                emitPeerSyncEvent("disconnected", disconnectedId, null, -1, -1, null, null);
                 break;
             case "DevicePaused":
                 mRestApi.updateRemoteDevicePaused(
@@ -191,6 +195,10 @@ public class EventProcessor implements  Runnable, RestApi.OnReceiveEventListener
                         mRestApi.setLocalFolderLastItemFinished(folderId, action, relativeFilePath, event.time);
                     }
                     onItemFinished(action, error, folderType, folderPath + File.separator + relativeFilePath);
+                    if (Constants.LINKTHING_FOLDER_ID.equals(folderId)
+                            && relativeFilePath.startsWith(Constants.LINKTHING_METADATA_DIR_NAME + "/")) {
+                        emitPeerSyncEvent("presence_item_finished", null, folderId, -1, -1, null, relativeFilePath);
+                    }
                 } else {
                     Log.w(TAG, "ItemFinished: Failed to determine folder.path for folder.id=\"" + (TextUtils.isEmpty(folderId) ? "" : folderId) + "\"");
                 }
@@ -433,12 +441,27 @@ public class EventProcessor implements  Runnable, RestApi.OnReceiveEventListener
     }
 
     private void onFolderCompletion(final Map<String, Object> eventData) {
+        String deviceId = (String) eventData.get("device");
+        String folderId = (String) eventData.get("folder");
+        Double needBytes = (Double) eventData.get("needBytes");
+        Double completion = (Double) eventData.get("completion");
         mRestApi.setRemoteCompletionInfo(
-            (String) eventData.get("device"),          // deviceId
-            (String) eventData.get("folder"),          // folderId
-            (Double) eventData.get("needBytes"),
-            (Double) eventData.get("completion")
+            deviceId,
+            folderId,
+            needBytes,
+            completion
         );
+        if (Constants.LINKTHING_FOLDER_ID.equals(folderId)) {
+            emitPeerSyncEvent(
+                "folder_completion",
+                deviceId,
+                folderId,
+                completion != null ? completion : -1,
+                needBytes != null ? needBytes : -1,
+                null,
+                null
+            );
+        }
     }
 
     private void onFolderErrors(final JsonElement json) {
@@ -608,6 +631,9 @@ public class EventProcessor implements  Runnable, RestApi.OnReceiveEventListener
         if (items > 0) {
             mRestApi.setRemoteIndexUpdated(deviceId, folderId, true);
         }
+        if (Constants.LINKTHING_FOLDER_ID.equals(folderId)) {
+            emitPeerSyncEvent("remote_index_updated", deviceId, folderId, -1, -1, null, null);
+        }
     }
 
     /**
@@ -615,7 +641,42 @@ public class EventProcessor implements  Runnable, RestApi.OnReceiveEventListener
      */
     private void onStateChanged(final String folderId, final String newState) {
         mRestApi.updateLocalFolderState(folderId, newState);
+        if (Constants.LINKTHING_FOLDER_ID.equals(folderId)) {
+            emitPeerSyncEvent("folder_state", null, folderId, -1, -1, newState, null);
+        }
         // LogV("onStateChanged: folder=[" + folderId + "], newState=[" + newState + "]");
+    }
+
+    private void emitPeerSyncEvent(
+            String eventType,
+            String deviceId,
+            String folderId,
+            double completion,
+            double needBytes,
+            String folderState,
+            String itemPath
+    ) {
+        Intent intent = new Intent(Constants.ACTION_PEER_SYNC_STATE);
+        intent.putExtra(Constants.EXTRA_PEER_EVENT_TYPE, eventType);
+        if (deviceId != null) {
+            intent.putExtra(Constants.EXTRA_PEER_DEVICE_ID, deviceId);
+        }
+        if (folderId != null) {
+            intent.putExtra(Constants.EXTRA_PEER_FOLDER_ID, folderId);
+        }
+        if (completion >= 0) {
+            intent.putExtra(Constants.EXTRA_PEER_COMPLETION, completion);
+        }
+        if (needBytes >= 0) {
+            intent.putExtra(Constants.EXTRA_PEER_NEED_BYTES, needBytes);
+        }
+        if (folderState != null) {
+            intent.putExtra(Constants.EXTRA_PEER_FOLDER_STATE, folderState);
+        }
+        if (itemPath != null) {
+            intent.putExtra(Constants.EXTRA_PEER_ITEM_PATH, itemPath);
+        }
+        LocalBroadcastManager.getInstance(mContext).sendBroadcast(intent);
     }
 
     private static class LoggingAsyncQueryHandler extends AsyncQueryHandler {

@@ -291,7 +291,10 @@ private fun LandscapeScaffoldContent(
             .padding(16.dp)
     ) {
         Column(
-            modifier = Modifier.weight(2f).fillMaxHeight(),
+            modifier = Modifier
+                .weight(2f)
+                .fillMaxHeight()
+                .verticalScroll(rememberScrollState()),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.Center,
         ) {

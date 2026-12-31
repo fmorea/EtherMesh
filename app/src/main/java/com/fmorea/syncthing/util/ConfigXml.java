@@ -213,10 +213,43 @@ public class ConfigXml {
         }
 
         String deviceID = output.trim();
-        PreferenceManager.getDefaultSharedPreferences(mContext).edit()
-                .putString(Constants.PREF_LOCAL_DEVICE_ID, deviceID)
-                .apply();
-        return deviceID;
+        if (!TextUtils.isEmpty(deviceID)) {
+            PreferenceManager.getDefaultSharedPreferences(mContext).edit()
+                    .putString(Constants.PREF_LOCAL_DEVICE_ID, deviceID)
+                    .apply();
+            return deviceID;
+        }
+        return null;
+    }
+
+    /**
+     * Ensures Constants.PREF_LOCAL_DEVICE_ID is populated when config.xml already exists
+     * (e.g. after an interrupted onboarding run before generateConfig() finished).
+     */
+    public String ensureLocalDeviceIdInPref() {
+        String existing = PreferenceManager.getDefaultSharedPreferences(mContext)
+                .getString(Constants.PREF_LOCAL_DEVICE_ID, "");
+        if (!TextUtils.isEmpty(existing)) {
+            return existing;
+        }
+
+        String resolved = null;
+        try {
+            resolved = getLocalDeviceIDandStoreToPref();
+        } catch (SyncthingRunnable.ExecutableNotFoundException e) {
+            Log.e(TAG, "ensureLocalDeviceIdInPref: device-id command failed", e);
+        }
+
+        if (TextUtils.isEmpty(resolved) && mConfig != null) {
+            List<Device> devices = getDevices();
+            if (devices.size() == 1 && !TextUtils.isEmpty(devices.get(0).deviceID)) {
+                resolved = devices.get(0).deviceID.trim();
+                PreferenceManager.getDefaultSharedPreferences(mContext).edit()
+                        .putString(Constants.PREF_LOCAL_DEVICE_ID, resolved)
+                        .apply();
+            }
+        }
+        return resolved != null ? resolved : "";
     }
 
     /**

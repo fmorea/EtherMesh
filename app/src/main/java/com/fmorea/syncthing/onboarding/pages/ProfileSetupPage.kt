@@ -1,8 +1,6 @@
 package com.fmorea.syncthing.onboarding.pages
 
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
@@ -28,7 +26,9 @@ fun ProfileSetupPage(
 ) {
     val context = LocalContext.current
     val prefs = remember { PreferenceManager.getDefaultSharedPreferences(context) }
-    val myId = remember(uiState.hasConfig) { prefs.getString(Constants.PREF_LOCAL_DEVICE_ID, "") ?: "" }
+    val myId = remember(uiState.hasConfig, uiState.localDeviceId) {
+        uiState.localDeviceId.ifBlank { prefs.getString(Constants.PREF_LOCAL_DEVICE_ID, "") ?: "" }
+    }
     val rootDir = remember { File(context.filesDir, Constants.LINKTHING_DIR_NAME) }
     
     var firstName by remember { mutableStateOf("") }
@@ -51,11 +51,11 @@ fun ProfileSetupPage(
         pageIndex = pageIndex,
         pageCount = uiState.pages.size,
         nextLabel = stringResource(R.string.cont),
-        nextEnabled = firstName.isNotBlank() || lastName.isNotBlank(),
+        nextEnabled = myId.isNotBlank() && (firstName.isNotBlank() || lastName.isNotBlank()),
         requestTvFocus = requestTvFocus,
         onBack = onBack,
         onNext = {
-            val myIdToUse = if (myId.isNotBlank()) myId else prefs.getString(Constants.PREF_LOCAL_DEVICE_ID, "") ?: ""
+            val myIdToUse = myId.ifBlank { prefs.getString(Constants.PREF_LOCAL_DEVICE_ID, "") ?: "" }
             if (myIdToUse.isNotBlank()) {
                 val currentProfile = UserProfile.load(myIdToUse, myIdToUse, rootDir)
                 val newProfile = currentProfile.copy(
@@ -65,15 +65,14 @@ fun ProfileSetupPage(
                     discloserId = myIdToUse
                 )
                 UserProfile.save(newProfile, myIdToUse, rootDir)
+                onContinue()
             }
-            onContinue()
         },
         action = {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp)
-                    .verticalScroll(rememberScrollState()),
+                    .padding(horizontal = 16.dp),
                 verticalArrangement = Arrangement.spacedBy(16.dp)
             ) {
                 OutlinedTextField(

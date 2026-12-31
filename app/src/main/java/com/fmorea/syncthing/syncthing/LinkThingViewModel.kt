@@ -143,6 +143,20 @@ class LinkThingViewModel(application: Application) : AndroidViewModel(applicatio
     private val _friends = MutableStateFlow<List<Device>>(emptyList())
     val friends: StateFlow<List<Device>> = _friends
 
+    val peerStatuses: StateFlow<Map<String, PeerStatus>> = repository.peerStatuses
+
+    val activePeers: StateFlow<List<Device>> = combine(_friends, peerStatuses) { all, statuses ->
+        all.filter { statuses[it.deviceID]?.role == PeerRole.ACTIVE_PEER }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val unknownPeers: StateFlow<List<Device>> = combine(_friends, peerStatuses) { all, statuses ->
+        all.filter { (statuses[it.deviceID]?.role ?: PeerRole.UNKNOWN) == PeerRole.UNKNOWN }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val infrastructureNodes: StateFlow<List<Device>> = combine(_friends, peerStatuses) { all, statuses ->
+        all.filter { statuses[it.deviceID]?.role == PeerRole.INFRASTRUCTURE }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
     private val _userProfile = MutableStateFlow(UserProfile(prefsLocalDeviceId))
     val userProfile: StateFlow<UserProfile> = _userProfile
 
@@ -156,6 +170,47 @@ class LinkThingViewModel(application: Application) : AndroidViewModel(applicatio
     private val _hotspotDiscoveredPeers = MutableStateFlow<Map<String, String>>(emptyMap())
     private val lastAppliedHotspotAddresses = ConcurrentHashMap<String, String>()
     private val toastedDiscoveryIds = mutableSetOf<String>()
+
+    private val peerSyncReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action != Constants.ACTION_PEER_SYNC_STATE) return
+            val eventType = intent.getStringExtra(Constants.EXTRA_PEER_EVENT_TYPE) ?: return
+            val deviceId = intent.getStringExtra(Constants.EXTRA_PEER_DEVICE_ID)
+            when (eventType) {
+                "connected" -> if (!deviceId.isNullOrBlank()) {
+                    repository.onPeerConnectedChanged(deviceId, true)
+                }
+                "disconnected" -> if (!deviceId.isNullOrBlank()) {
+                    repository.onPeerConnectedChanged(deviceId, false)
+                }
+                "folder_completion" -> if (!deviceId.isNullOrBlank()) {
+                    val completion = intent.getDoubleExtra(Constants.EXTRA_PEER_COMPLETION, -1.0)
+                    val needBytes = intent.getDoubleExtra(Constants.EXTRA_PEER_NEED_BYTES, -1.0)
+                    val synced = completion >= 100.0 && (needBytes <= 0.0)
+                    repository.onPeerIndexSyncSignal(deviceId, synced)
+                }
+                "remote_index_updated" -> {
+                    // RemoteIndexUpdated conferma che il peer ha scambiato metadati;
+                    // verifichiamo /rest/db/completion per confermare il completamento reale senza falsi positivi.
+                    val api = restApi
+                    if (!deviceId.isNullOrBlank() && api != null && api.isConfigLoaded) {
+                        api.queryFolderCompletion(deviceId, Constants.LINKTHING_FOLDER_ID) { info ->
+                            if (info != null) {
+                                repository.onPeerIndexSyncSignal(deviceId, info.indexSynced)
+                            }
+                        }
+                    }
+                }
+                "folder_state" -> {
+                    val state = intent.getStringExtra(Constants.EXTRA_PEER_FOLDER_STATE)
+                    repository.onLocalFolderStateChanged(state)
+                }
+                "presence_item_finished" -> {
+                    repository.refreshPeerPresences()
+                }
+            }
+        }
+    }
 
     private val peerDiscoveredReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -399,15 +454,22 @@ class LinkThingViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     init {
-        LocalBroadcastManager.getInstance(application).registerReceiver(
+        val lbm = LocalBroadcastManager.getInstance(application)
+        lbm.registerReceiver(
             peerDiscoveredReceiver,
             IntentFilter(HotspotDiscoveryManager.ACTION_PEER_DISCOVERED)
+        )
+        lbm.registerReceiver(
+            peerSyncReceiver,
+            IntentFilter(Constants.ACTION_PEER_SYNC_STATE)
         )
 
         viewModelScope.launch(Dispatchers.IO) {
             UserProfile.migrateLegacyProfiles(repository.rootDir)
             val loadedProfile = UserProfile.load(prefsLocalDeviceId, prefsLocalDeviceId, repository.rootDir)
             _userProfile.value = loadedProfile
+            publishLocalPresence(loadedProfile)
+            repository.refreshPeerPresences()
             
             initializeCryptoKeys()
 
@@ -519,6 +581,26 @@ class LinkThingViewModel(application: Application) : AndroidViewModel(applicatio
                 }
                 _friends.value = others
                 _localDevice.value = allDevices.find { it.deviceID == prefsLocalDeviceId }
+
+                // Sincronizza la macchina a stati di classificazione dei peer
+                val connectedIds = others.filter { (it.numConnections ?: 0) > 0 }.map { it.deviceID }.toSet()
+                repository.syncKnownPeers(others.map { it.deviceID }, connectedIds)
+                repository.refreshPeerPresences()
+                val folderStatus = api.getFolderStatus(Constants.LINKTHING_FOLDER_ID)?.key
+                repository.onLocalFolderStateChanged(folderStatus?.state)
+                others.forEach { device ->
+                    val alreadySynced = api.isRemoteDeviceIndexSynced(device.deviceID, Constants.LINKTHING_FOLDER_ID)
+                    if (alreadySynced) {
+                        repository.onPeerIndexSyncSignal(device.deviceID, true)
+                    } else if (device.deviceID in connectedIds &&
+                        repository.getPeerRole(device.deviceID) == PeerRole.UNKNOWN) {
+                        api.queryFolderCompletion(device.deviceID, Constants.LINKTHING_FOLDER_ID) { info ->
+                            if (info != null) {
+                                repository.onPeerIndexSyncSignal(device.deviceID, info.indexSynced)
+                            }
+                        }
+                    }
+                }
                 
                 // Fetch Syncthing local discovery
                 api.getDiscoveredDevices { result ->
@@ -541,7 +623,9 @@ class LinkThingViewModel(application: Application) : AndroidViewModel(applicatio
                 // Load profiles with new grammar
                 val profiles = others.associate { it.deviceID to UserProfile.load(it.deviceID, prefsLocalDeviceId, repository.rootDir) }
                 _friendProfiles.value = profiles
-                _userProfile.value = UserProfile.load(prefsLocalDeviceId, prefsLocalDeviceId, repository.rootDir)
+                val myProfile = UserProfile.load(prefsLocalDeviceId, prefsLocalDeviceId, repository.rootDir)
+                _userProfile.value = myProfile
+                publishLocalPresence(myProfile)
 
                 // Load all multiple identities
                 val allIdentities = (others.map { it.deviceID } + prefsLocalDeviceId).associateWith { 
@@ -578,12 +662,30 @@ class LinkThingViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun updateMyProfile(profile: UserProfile) {
         viewModelScope.launch(Dispatchers.IO) {
+            val myId = prefsLocalDeviceId
+            if (myId.isBlank()) return@launch
             // By default, assigning to myself
-            UserProfile.save(profile, prefsLocalDeviceId, repository.rootDir)
-            _userProfile.value = profile
+            UserProfile.save(profile.copy(deviceId = myId), myId, repository.rootDir)
+            _userProfile.value = profile.copy(deviceId = myId)
+            publishLocalPresence(profile.copy(deviceId = myId))
             refreshFriends()
         }
     }
+
+    private fun publishLocalPresence(profile: UserProfile) {
+        val app = getApplication<Application>()
+        val versionName = try {
+            app.packageManager.getPackageInfo(app.packageName, 0).versionName
+        } catch (_: Exception) {
+            null
+        }
+        val displayName = profile.getDisplayName().takeIf {
+            it.isNotBlank() && it != profile.deviceId.take(8)
+        } ?: (_localDevice.value?.name?.takeIf { it.isNotBlank() } ?: "")
+        repository.publishLocalPresence(displayName = displayName, appVersion = versionName)
+    }
+
+    fun getPeerRole(deviceId: String): PeerRole = repository.getPeerRole(deviceId)
 
     fun updateFriendProfile(friendDeviceId: String, profile: UserProfile) {
         viewModelScope.launch(Dispatchers.IO) {
@@ -793,6 +895,10 @@ class LinkThingViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun sendMail(recipientId: String, content: String) {
+        if (repository.getPeerRole(recipientId) == PeerRole.INFRASTRUCTURE) {
+            Log.d("LinkThingVM", "Blocked mail/invite to infrastructure node $recipientId")
+            return
+        }
         val myPriv = _privateKey.value ?: return
         val recipientProfile = _friendProfiles.value[recipientId]
         val recipientPubStr = recipientProfile?.publicKey
@@ -924,7 +1030,9 @@ class LinkThingViewModel(application: Application) : AndroidViewModel(applicatio
     override fun onCleared() {
         super.onCleared()
         try {
-            LocalBroadcastManager.getInstance(getApplication()).unregisterReceiver(peerDiscoveredReceiver)
+            val lbm = LocalBroadcastManager.getInstance(getApplication())
+            lbm.unregisterReceiver(peerDiscoveredReceiver)
+            lbm.unregisterReceiver(peerSyncReceiver)
         } catch (_: Exception) {
         }
         repository.stop()

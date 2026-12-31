@@ -22,6 +22,8 @@ class LinkThingRepository(
 ) {
     private val TAG = "LinkThingRepo"
     val rootDir = File(context.filesDir, Constants.LINKTHING_DIR_NAME)
+    val metadataDir = File(rootDir, Constants.LINKTHING_METADATA_DIR_NAME)
+    val peersDir = File(metadataDir, Constants.LINKTHING_PEERS_DIR_NAME)
     
     private var currentLimit = 50 
     private val PAGE_SIZE = 50
@@ -35,6 +37,11 @@ class LinkThingRepository(
     private val _beaconDeviceIds = MutableStateFlow<Set<String>>(emptySet())
     val beaconDeviceIds: StateFlow<Set<String>> = _beaconDeviceIds
 
+    // Peer classification state machine: UNKNOWN -> INFRASTRUCTURE | ACTIVE_PEER
+    private val peerClassifier = PeerClassifier()
+    private val _peerStatuses = MutableStateFlow<Map<String, PeerStatus>>(emptyMap())
+    val peerStatuses: StateFlow<Map<String, PeerStatus>> = _peerStatuses
+
     // Map of DeviceID -> IntroducerID (parsed from .net files)
     private val _meshTopology = MutableStateFlow<Map<String, String>>(emptyMap())
     val meshTopology: StateFlow<Map<String, String>> = _meshTopology
@@ -43,6 +50,7 @@ class LinkThingRepository(
     val meshEdges: StateFlow<Set<Triple<String, String, String>>> = _meshEdges
 
     private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
+    private var warmUpJob: Job? = null
     private val _bannedDeviceIds = MutableStateFlow<Set<String>>(emptySet())
     val bannedDeviceIds: StateFlow<Set<String>> = _bannedDeviceIds
     
@@ -69,7 +77,10 @@ class LinkThingRepository(
     private var refreshJob: Job? = null
     private val refreshDelayMs = 500L // Increased debounce to avoid thrashing during sync
 
-    private val observers = listOf(
+    private var rootObserver: FileObserver? = null
+    private var peersObserver: FileObserver? = null
+
+    private fun buildRootObserver(): FileObserver =
         object : FileObserver(rootDir.absolutePath, CREATE or MODIFY or MOVED_TO or DELETE) {
             override fun onEvent(event: Int, path: String?) {
                 if (path == null || path.startsWith(".") || path.contains(".syncthing.")) return
@@ -100,7 +111,36 @@ class LinkThingRepository(
                 triggerRefresh()
             }
         }
-    )
+
+    // FileObserver non è ricorsivo: osserviamo esplicitamente .linkthing/peers per promozione istantanea.
+    private fun buildPeersObserver(): FileObserver =
+        object : FileObserver(peersDir.absolutePath, CREATE or MODIFY or MOVED_TO or DELETE or MOVED_FROM) {
+            override fun onEvent(event: Int, path: String?) {
+                if (path == null || !PeerPresence.isValidPresenceFileName(path)) return
+                val deviceId = PeerPresence.deviceIdFromFileName(path) ?: return
+                val masked = event and ALL_EVENTS
+                if (masked and (DELETE or MOVED_FROM) != 0) {
+                    val file = PeerPresence.fileForDevice(peersDir, deviceId)
+                    if (!file.exists()) {
+                        onPresenceFileRemoved(deviceId)
+                        return
+                    }
+                }
+                onPresenceFileChanged(deviceId)
+            }
+        }
+
+    private fun startObservers() {
+        stopObservers()
+        ensureDir()
+        rootObserver = buildRootObserver().also { it.startWatching() }
+        peersObserver = buildPeersObserver().also { it.startWatching() }
+    }
+
+    private fun stopObservers() {
+        rootObserver?.stopWatching()
+        peersObserver?.stopWatching()
+    }
 
     private fun isImagePath(path: String): Boolean {
         val ext = path.substringAfterLast(".", "").lowercase()
@@ -108,21 +148,22 @@ class LinkThingRepository(
     }
 
     init {
-        ensureDir()
-        observers.forEach { it.startWatching() }
+        startObservers()
         refreshBans()
+        refreshPeerPresences()
         triggerRefresh()
         refreshBeacons()
     }
 
     private fun ensureDir() {
         if (!rootDir.exists()) rootDir.mkdirs()
+        if (!peersDir.exists()) peersDir.mkdirs()
     }
 
     fun refresh() {
-        ensureDir()
-        observers.forEach { it.stopWatching(); it.startWatching() }
+        startObservers()
         refreshBans()
+        refreshPeerPresences()
         triggerRefresh()
         refreshBeacons()
     }
@@ -270,6 +311,10 @@ class LinkThingRepository(
     }
 
     fun requestPublicKey(peerId: String) {
+        if (getPeerRole(peerId) == PeerRole.INFRASTRUCTURE) {
+            Log.d(TAG, "Skipping key request for infrastructure node $peerId")
+            return
+        }
         scope.launch {
             val myId = getLocalDeviceId()
             if (myId.isBlank()) return@launch
@@ -450,5 +495,140 @@ class LinkThingRepository(
         }
     }
 
-    fun stop() { observers.forEach { it.stopWatching() }; scope.cancel() }
+    fun getPeerRole(deviceId: String): PeerRole = peerClassifier.getRole(deviceId)
+
+    fun getPeerPresence(deviceId: String): PeerPresence? = _peerStatuses.value[deviceId]?.presence
+
+    /**
+     * Pubblica (in modo idempotente e atomico) il file di presenza immutabile del nodo locale
+     * in `.linkthing/peers/<LOCAL_DEVICE_ID>.json`.
+     */
+    fun publishLocalPresence(
+        displayName: String,
+        appVersion: String? = null,
+        capabilities: List<String> = PeerPresence.DEFAULT_CAPABILITIES
+    ) {
+        val myId = getLocalDeviceId()
+        if (myId.isBlank()) return
+        scope.launch {
+            ensureDir()
+            val presence = PeerPresence(
+                schemaVersion = PeerPresence.CURRENT_SCHEMA_VERSION,
+                deviceId = myId,
+                displayName = displayName.trim(),
+                timestamp = System.currentTimeMillis(),
+                capabilities = capabilities,
+                appVersion = appVersion
+            )
+            val written = PeerPresence.writeIfChanged(peersDir, presence)
+            if (written) {
+                Log.d(TAG, "Published local peer presence for $myId")
+            }
+        }
+    }
+
+    fun refreshPeerPresences() {
+        scope.launch {
+            ensureDir()
+            val myId = getLocalDeviceId()
+            val onDisk = PeerPresence.scanAll(peersDir)
+            if (peerClassifier.reconcilePresences(onDisk, myId)) {
+                emitPeerStatuses()
+            }
+            scheduleWarmUpEvaluation()
+        }
+    }
+
+    fun syncKnownPeers(deviceIds: Collection<String>, connectedIds: Set<String>) {
+        val myId = getLocalDeviceId()
+        var changed = peerClassifier.registerPeers(deviceIds, myId)
+        val retained = deviceIds.filter { it.isNotBlank() && it != myId }.toSet()
+        if (peerClassifier.retainOnly(retained)) {
+            changed = true
+        }
+        retained.forEach { id ->
+            if (peerClassifier.setPeerConnected(id, id in connectedIds, myId)) {
+                changed = true
+            }
+        }
+        if (changed) {
+            emitPeerStatuses()
+        }
+        scheduleWarmUpEvaluation()
+    }
+
+    fun onPeerConnectedChanged(deviceId: String, connected: Boolean) {
+        if (peerClassifier.setPeerConnected(deviceId, connected, getLocalDeviceId())) {
+            emitPeerStatuses()
+        }
+        scheduleWarmUpEvaluation()
+    }
+
+    fun onPeerIndexSyncSignal(deviceId: String, completed: Boolean) {
+        if (peerClassifier.onIndexSyncSignal(deviceId, completed, getLocalDeviceId())) {
+            emitPeerStatuses()
+        }
+        scheduleWarmUpEvaluation()
+    }
+
+    fun onLocalFolderStateChanged(folderState: String?) {
+        if (peerClassifier.setLocalFolderState(folderState)) {
+            emitPeerStatuses()
+        }
+        scheduleWarmUpEvaluation()
+    }
+
+    private fun onPresenceFileChanged(deviceId: String) {
+        val myId = getLocalDeviceId()
+        if (deviceId.isBlank() || deviceId == myId) return
+        scope.launch {
+            val file = PeerPresence.fileForDevice(peersDir, deviceId)
+            val presence = PeerPresence.readFromFile(file, deviceId) ?: return@launch
+            if (peerClassifier.onPresenceDetected(presence, myId)) {
+                emitPeerStatuses()
+                _profilesVersion.value++
+            }
+            scheduleWarmUpEvaluation()
+        }
+    }
+
+    private fun onPresenceFileRemoved(deviceId: String) {
+        scope.launch {
+            if (peerClassifier.onPresenceRemoved(deviceId)) {
+                emitPeerStatuses()
+            }
+            scheduleWarmUpEvaluation()
+        }
+    }
+
+    private fun emitPeerStatuses() {
+        _peerStatuses.value = peerClassifier.snapshot()
+    }
+
+    private fun scheduleWarmUpEvaluation() {
+        val delayMs = peerClassifier.nextWarmUpCheckDelayMs() ?: run {
+            warmUpJob?.cancel()
+            warmUpJob = null
+            return
+        }
+        warmUpJob?.cancel()
+        warmUpJob = scope.launch {
+            if (delayMs > 0L) {
+                delay(delayMs)
+            }
+            if (peerClassifier.evaluatePending()) {
+                emitPeerStatuses()
+            }
+            val nextDelay = peerClassifier.nextWarmUpCheckDelayMs()
+            if (nextDelay != null) {
+                scheduleWarmUpEvaluation()
+            }
+        }
+    }
+
+    fun stop() {
+        warmUpJob?.cancel()
+        stopObservers()
+        scope.cancel()
+    }
 }

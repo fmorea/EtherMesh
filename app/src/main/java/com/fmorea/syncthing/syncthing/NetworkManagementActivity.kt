@@ -138,16 +138,25 @@ fun NetworkManagementScreen(
     onBack: () -> Unit
 ) {
     val friends by viewModel.friends.collectAsState()
+    val activePeers by viewModel.activePeers.collectAsState()
+    val unknownPeers by viewModel.unknownPeers.collectAsState()
+    val infrastructureNodes by viewModel.infrastructureNodes.collectAsState()
+    val peerStatuses by viewModel.peerStatuses.collectAsState()
     val localDevice by viewModel.localDevice.collectAsState()
     val topology by viewModel.meshTopology.collectAsState()
     val discoveredIds by viewModel.discoveredDevices.collectAsState()
     val userProfile by viewModel.userProfile.collectAsState()
     val friendProfiles by viewModel.friendProfiles.collectAsState()
     val allProfiles by viewModel.allProfiles.collectAsState()
+    var showInfrastructureSection by remember { mutableStateOf(false) }
     
     // Map of deviceId -> display name for the whole network
-    val deviceNames = remember(friends, localDevice, userProfile, friendProfiles) {
-        val map = friends.associate { it.deviceID to (friendProfiles[it.deviceID]?.getDisplayName() ?: it.getDisplayName()) }.toMutableMap()
+    val deviceNames = remember(friends, peerStatuses, localDevice, userProfile, friendProfiles) {
+        val map = friends.associate { device ->
+            val presenceName = peerStatuses[device.deviceID]?.presence?.displayName?.takeIf { it.isNotBlank() }
+            val profileName = friendProfiles[device.deviceID]?.getDisplayName()?.takeIf { it != device.deviceID.take(8) }
+            device.deviceID to (profileName ?: presenceName ?: device.getDisplayName())
+        }.toMutableMap()
         localDevice?.let { map[it.deviceID] = userProfile.getDisplayName() }
         map
     }
@@ -326,20 +335,20 @@ fun NetworkManagementScreen(
             }
 
             item {
-                SectionHeader("DISPOSITIVI CONNESSI")
+                SectionHeader("CONTATTI / PEER ATTIVI (${activePeers.size})")
             }
 
-            if (friends.isEmpty()) {
+            if (activePeers.isEmpty()) {
                 item {
                     Text(
-                        "Nessun altro dispositivo nel network mesh.",
+                        "Nessun peer EtherMesh attivo rilevato.",
                         modifier = Modifier.padding(16.dp),
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
             } else {
-                items(friends, key = { it.deviceID }) { device ->
+                items(activePeers, key = { "active_${it.deviceID}" }) { device ->
                     DeviceItem(
                         device = device,
                         isMe = false,
@@ -354,6 +363,62 @@ fun NetworkManagementScreen(
                         onVerify = { viewModel.updateFriendProfile(device.deviceID, it) },
                         onTogglePause = { viewModel.toggleDevicePause(device.deviceID) }
                     )
+                }
+            }
+
+            if (unknownPeers.isNotEmpty()) {
+                item {
+                    SectionHeader("IN VERIFICA (${unknownPeers.size})")
+                }
+                items(unknownPeers, key = { "unknown_${it.deviceID}" }) { device ->
+                    UnknownPeerItem(
+                        device = device,
+                        onDelete = { showConfirmDelete = device.deviceID }
+                    )
+                }
+            }
+
+            if (infrastructureNodes.isNotEmpty()) {
+                item {
+                    val onlineInfraCount = infrastructureNodes.count { (it.numConnections ?: 0) > 0 }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { showInfrastructureSection = !showInfrastructureSection }
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "NODI INFRASTRUTTURA / RELAY (${infrastructureNodes.size})",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.outline
+                            )
+                            Text(
+                                text = "Diagnostica rete • $onlineInfraCount online • Solo trasporto",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Icon(
+                            imageVector = if (showInfrastructureSection) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.outline
+                        )
+                    }
+                }
+                if (showInfrastructureSection) {
+                    items(infrastructureNodes, key = { "infra_${it.deviceID}" }) { device ->
+                        InfrastructureNodeItem(
+                            device = device,
+                            introducedBy = topology[device.deviceID],
+                            deviceNames = deviceNames,
+                            onTogglePause = { viewModel.toggleDevicePause(device.deviceID) },
+                            onDelete = { showConfirmDelete = device.deviceID }
+                        )
+                    }
                 }
             }
 
@@ -385,7 +450,7 @@ fun NetworkManagementScreen(
                         )
                         Spacer(modifier = Modifier.height(4.dp))
                         Text(
-                            "Tutti i dispositivi in questa lista partecipano al network mesh. I profili (nome e foto) sono distribuiti in modo decentralizzato.",
+                            "I peer con file di presenza (.linkthing/peers/<ID>.json) compaiono tra i contatti attivi. I nodi Syncthing standard senza dichiarazione sono usati solo come infrastruttura di trasporto e storage.",
                             style = MaterialTheme.typography.bodySmall
                         )
                     }

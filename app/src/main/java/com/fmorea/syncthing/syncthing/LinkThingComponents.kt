@@ -497,6 +497,170 @@ fun DeviceItem(
 }
 
 @Composable
+fun InfrastructureNodeItem(
+    device: Device,
+    introducedBy: String?,
+    deviceNames: Map<String, String>,
+    onTogglePause: () -> Unit,
+    onDelete: () -> Unit
+) {
+    val isOnline = (device.numConnections ?: 0) > 0
+    val statusColor = when {
+        device.paused -> Color(0xFFF44336)
+        isOnline -> Color(0xFF4CAF50)
+        else -> Color(0xFF9E9E9E)
+    }
+    val statusLabel = when {
+        device.paused -> "In pausa"
+        isOnline -> "Online"
+        else -> "Offline"
+    }
+
+    ListItem(
+        headlineContent = {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    device.getDisplayName(),
+                    style = MaterialTheme.typography.bodyLarge
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceVariant,
+                    shape = RoundedCornerShape(4.dp)
+                ) {
+                    Text(
+                        text = if (device.untrusted) "RELAY • UNTRUSTED" else "RELAY",
+                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp),
+                        style = MaterialTheme.typography.labelSmall,
+                        fontSize = 9.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            }
+        },
+        supportingContent = {
+            Column {
+                Text(
+                    "Syncthing standard • Solo trasporto/storage",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Text(
+                    device.deviceID.take(16) + "...",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.outline
+                )
+                val introducerId = introducedBy ?: device.introducedBy
+                if (!introducerId.isNullOrEmpty() && introducerId != device.deviceID) {
+                    val introducerName = deviceNames[introducerId] ?: introducerId.take(8)
+                    Text(
+                        "Introdotto da: $introducerName",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.outline
+                    )
+                }
+                Text(
+                    statusLabel,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = statusColor,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+        },
+        leadingContent = {
+            Box(contentAlignment = Alignment.BottomEnd) {
+                Surface(
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.surfaceVariant,
+                    modifier = Modifier.size(44.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            Icons.Default.Dns,
+                            contentDescription = "Nodo infrastruttura",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(22.dp)
+                        )
+                    }
+                }
+                Surface(
+                    modifier = Modifier.size(14.dp),
+                    shape = CircleShape,
+                    color = statusColor,
+                    border = BorderStroke(2.dp, MaterialTheme.colorScheme.surface)
+                ) {}
+            }
+        },
+        trailingContent = {
+            Row {
+                IconButton(onClick = onTogglePause) {
+                    Icon(
+                        if (device.paused) Icons.Default.PlayArrow else Icons.Default.Pause,
+                        contentDescription = if (device.paused) "Riprendi" else "Pausa",
+                        tint = if (device.paused) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                IconButton(onClick = onDelete) {
+                    Icon(Icons.Default.Delete, contentDescription = "Rimuovi", tint = MaterialTheme.colorScheme.error)
+                }
+            }
+        }
+    )
+}
+
+@Composable
+fun UnknownPeerItem(
+    device: Device,
+    onDelete: () -> Unit
+) {
+    val isOnline = (device.numConnections ?: 0) > 0
+    ListItem(
+        headlineContent = { Text(device.getDisplayName()) },
+        supportingContent = {
+            Column {
+                Text(device.deviceID.take(16) + "...", style = MaterialTheme.typography.bodySmall)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (isOnline) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(10.dp),
+                            strokeWidth = 1.5.dp
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                    }
+                    Text(
+                        if (isOnline) "Verifica presenza in corso (warm-up)..." else "In attesa della prima sincronizzazione",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.secondary
+                    )
+                }
+            }
+        },
+        leadingContent = {
+            Surface(
+                shape = CircleShape,
+                color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.6f),
+                modifier = Modifier.size(44.dp)
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        Icons.Default.Sync,
+                        contentDescription = "Sincronizzazione iniziale",
+                        tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+            }
+        },
+        trailingContent = {
+            IconButton(onClick = onDelete) {
+                Icon(Icons.Default.Delete, contentDescription = "Rimuovi", tint = MaterialTheme.colorScheme.error)
+            }
+        }
+    )
+}
+
+@Composable
 fun AsyncImageAvatar(file: File) {
     var bitmap by remember(file.absolutePath) { mutableStateOf(imageCacheShared.get(file.absolutePath)) }
     LaunchedEffect(file.absolutePath) {

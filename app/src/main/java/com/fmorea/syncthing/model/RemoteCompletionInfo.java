@@ -8,4 +8,6 @@ package com.fmorea.syncthing.model;
 public class RemoteCompletionInfo {
     public double completion = 100;
     public double needBytes = 0;
+    public boolean indexSynced = false;
+    public String remoteState = "unknown";
 }

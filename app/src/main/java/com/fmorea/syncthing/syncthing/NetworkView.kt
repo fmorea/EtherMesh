@@ -29,6 +29,10 @@ fun NetworkView(
     onShowGraph: () -> Unit
 ) {
     val friends by viewModel.friends.collectAsState()
+    val activePeers by viewModel.activePeers.collectAsState()
+    val unknownPeers by viewModel.unknownPeers.collectAsState()
+    val infrastructureNodes by viewModel.infrastructureNodes.collectAsState()
+    val peerStatuses by viewModel.peerStatuses.collectAsState()
     val localDevice by viewModel.localDevice.collectAsState()
     val topology by viewModel.meshTopology.collectAsState()
     val discoveredIds by viewModel.discoveredDevices.collectAsState()
@@ -36,8 +40,12 @@ fun NetworkView(
     val friendProfiles by viewModel.friendProfiles.collectAsState()
     val allProfiles by viewModel.allProfiles.collectAsState()
     
-    val deviceNames = remember(friends, localDevice, userProfile, friendProfiles) {
-        val map = friends.associate { it.deviceID to (friendProfiles[it.deviceID]?.getDisplayName() ?: it.getDisplayName()) }.toMutableMap()
+    val deviceNames = remember(friends, peerStatuses, localDevice, userProfile, friendProfiles) {
+        val map = friends.associate { device ->
+            val presenceName = peerStatuses[device.deviceID]?.presence?.displayName?.takeIf { it.isNotBlank() }
+            val profileName = friendProfiles[device.deviceID]?.getDisplayName()?.takeIf { it != device.deviceID.take(8) }
+            device.deviceID to (profileName ?: presenceName ?: device.getDisplayName())
+        }.toMutableMap()
         localDevice?.let { map[it.deviceID] = userProfile.getDisplayName() }
         map
     }
@@ -45,6 +53,7 @@ fun NetworkView(
     var showConfirmDelete by remember { mutableStateOf<String?>(null) }
     var viewingIdentitiesForDeviceId by remember { mutableStateOf<String?>(null) }
     var showManualAddDialog by remember { mutableStateOf(false) }
+    var showInfrastructureSection by remember { mutableStateOf(false) }
 
     if (showManualAddDialog) {
         AddFriendDialog(
@@ -204,7 +213,7 @@ fun NetworkView(
         }
 
         item {
-            SectionHeader("DISPOSITIVI CONNESSI")
+            SectionHeader("CONTATTI / PEER ATTIVI (${activePeers.size})")
         }
 
         item {
@@ -219,17 +228,17 @@ fun NetworkView(
             }
         }
 
-        if (friends.isEmpty()) {
+        if (activePeers.isEmpty()) {
             item {
                 Text(
-                    "Nessun altro dispositivo nel network mesh.",
+                    "Nessun peer EtherMesh attivo rilevato.",
                     modifier = Modifier.padding(16.dp),
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
         } else {
-            items(friends, key = { it.deviceID }) { device ->
+            items(activePeers, key = { "active_${it.deviceID}" }) { device ->
                 DeviceItem(
                     device = device,
                     isMe = false,
@@ -249,6 +258,72 @@ fun NetworkView(
                     thickness = 0.5.dp,
                     color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
                 )
+            }
+        }
+
+        if (unknownPeers.isNotEmpty()) {
+            item {
+                SectionHeader("IN VERIFICA (${unknownPeers.size})")
+            }
+            items(unknownPeers, key = { "unknown_${it.deviceID}" }) { device ->
+                UnknownPeerItem(
+                    device = device,
+                    onDelete = { showConfirmDelete = device.deviceID }
+                )
+                HorizontalDivider(
+                    modifier = Modifier.padding(horizontal = 16.dp),
+                    thickness = 0.5.dp,
+                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
+                )
+            }
+        }
+
+        if (infrastructureNodes.isNotEmpty()) {
+            item {
+                val onlineInfraCount = infrastructureNodes.count { (it.numConnections ?: 0) > 0 }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { showInfrastructureSection = !showInfrastructureSection }
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "NODI INFRASTRUTTURA / RELAY (${infrastructureNodes.size})",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.outline
+                        )
+                        Text(
+                            text = "Diagnostica rete • $onlineInfraCount online • Solo trasporto",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Icon(
+                        imageVector = if (showInfrastructureSection) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.outline
+                    )
+                }
+            }
+            if (showInfrastructureSection) {
+                items(infrastructureNodes, key = { "infra_${it.deviceID}" }) { device ->
+                    InfrastructureNodeItem(
+                        device = device,
+                        introducedBy = topology[device.deviceID],
+                        deviceNames = deviceNames,
+                        onTogglePause = { viewModel.toggleDevicePause(device.deviceID) },
+                        onDelete = { showConfirmDelete = device.deviceID }
+                    )
+                    HorizontalDivider(
+                        modifier = Modifier.padding(horizontal = 16.dp),
+                        thickness = 0.5.dp,
+                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
+                    )
+                }
             }
         }
 

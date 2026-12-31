@@ -92,6 +92,8 @@ fun LinkThingScreen(
     val syncStatus by viewModel.syncStatus.collectAsStateWithLifecycle()
     val localDevice by viewModel.localDevice.collectAsStateWithLifecycle()
     val friends by viewModel.friends.collectAsStateWithLifecycle()
+    val activePeers by viewModel.activePeers.collectAsStateWithLifecycle()
+    val infrastructureNodes by viewModel.infrastructureNodes.collectAsStateWithLifecycle()
     val userProfile by viewModel.userProfile.collectAsStateWithLifecycle()
     val friendProfiles by viewModel.friendProfiles.collectAsStateWithLifecycle()
     val isLocalUserBanned by viewModel.isLocalUserBanned.collectAsStateWithLifecycle()
@@ -329,12 +331,14 @@ fun LinkThingScreen(
         }
     }
 
-    // Auto-request public key for private chat if missing
+    // Auto-request public key for private chat if missing (never for infrastructure nodes)
     LaunchedEffect(chatMode, selectedRecipientId, friendProfiles) {
-        if (chatMode == LinkThingChatMode.PRIVATE && selectedRecipientId != null) {
-            val profile = friendProfiles[selectedRecipientId]
-            if (profile != null && profile.publicKey == null) {
-                viewModel.requestPublicKey(selectedRecipientId!!)
+        val targetId = selectedRecipientId
+        if (chatMode == LinkThingChatMode.PRIVATE && targetId != null) {
+            val profile = friendProfiles[targetId]
+            if (profile != null && profile.publicKey == null &&
+                viewModel.getPeerRole(targetId) != PeerRole.INFRASTRUCTURE) {
+                viewModel.requestPublicKey(targetId)
             }
         }
     }
@@ -451,16 +455,17 @@ fun LinkThingScreen(
     }
 
     if (showConnectedDialog) {
-        val connectedFriends = friends.filter { it.numConnections > 0 }
+        val connectedPeers = activePeers.filter { (it.numConnections ?: 0) > 0 }
+        val connectedInfraCount = infrastructureNodes.count { (it.numConnections ?: 0) > 0 }
         AlertDialog(
             onDismissRequest = { showConnectedDialog = false },
             title = { Text("Utenti Online") },
             text = {
                 Column {
-                    if (connectedFriends.isEmpty()) {
-                        Text("Nessun utente connesso al momento.", color = MaterialTheme.colorScheme.outline)
+                    if (connectedPeers.isEmpty()) {
+                        Text("Nessun peer EtherMesh connesso al momento.", color = MaterialTheme.colorScheme.outline)
                     } else {
-                        connectedFriends.forEach { friend ->
+                        connectedPeers.forEach { friend ->
                             val name = friendProfiles[friend.deviceID]?.getDisplayName() ?: friend.getDisplayName()
                             ListItem(
                                 headlineContent = { Text(name) },
@@ -468,6 +473,14 @@ fun LinkThingScreen(
                                 supportingContent = { Text("Connesso • ${friend.deviceID.take(8)}") }
                             )
                         }
+                    }
+                    if (connectedInfraCount > 0) {
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Text(
+                            "+ $connectedInfraCount nodi infrastruttura/relay online",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
                     }
                 }
             },
@@ -581,7 +594,7 @@ fun LinkThingScreen(
                             Spacer(modifier = Modifier.width(8.dp))
                             
                             if (chatMode != LinkThingChatMode.PRIVATE) {
-                                LiveConnectionBadge(friends = friends, onClick = { showConnectedDialog = true })
+                                LiveConnectionBadge(friends = activePeers, onClick = { showConnectedDialog = true })
                             } else if (selectedRecipientId != null) {
                                 val isOnline = friends.find { it.deviceID == selectedRecipientId }?.numConnections ?: 0 > 0
                                 Surface(
@@ -947,12 +960,22 @@ fun LinkThingScreen(
                             )
                         }
                         chatMode == LinkThingChatMode.PRIVATE && selectedRecipientId == null -> {
-                            // Private Chat List (Selection)
+                            // Private Chat List (Selection): only active EtherMesh peers (never infrastructure nodes)
                             LazyColumn(modifier = Modifier.fillMaxSize()) {
                                 item {
                                     SectionHeader(text = "Seleziona un amico")
                                 }
-                                items(friends) { friend ->
+                                if (activePeers.isEmpty()) {
+                                    item {
+                                        Text(
+                                            text = "Nessun contatto EtherMesh attivo disponibile.",
+                                            modifier = Modifier.padding(16.dp),
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
+                                items(activePeers, key = { it.deviceID }) { friend ->
                                     val profile = friendProfiles[friend.deviceID]
                                     ListItem(
                                         headlineContent = { Text(profile?.getDisplayName() ?: friend.getDisplayName()) },
@@ -1278,8 +1301,8 @@ fun CalendarView(viewModel: LinkThingViewModel, onBack: () -> Unit, onShareInCha
                                 fontWeight = FontWeight.Bold
                             ) 
                         }
-                        val friendsState by viewModel.friends.collectAsState()
-                        LiveConnectionBadge(friends = friendsState)
+                        val activePeersState by viewModel.activePeers.collectAsState()
+                        LiveConnectionBadge(friends = activePeersState)
                         Spacer(modifier = Modifier.width(8.dp))
                     }
                 },

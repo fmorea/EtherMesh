@@ -1,59 +1,76 @@
 # EtherMesh
 
-EtherMesh is a feature-rich Android application that transforms peer-to-peer file synchronization into a powerful **decentralized communication platform**. Built upon the robust [Syncthing](https://syncthing.net/) engine, EtherMesh introduces the **LinkThing** framework, enabling serverless, peer-to-peer applications through a unique "Everything is a File" philosophy.
+EtherMesh is an Android fork of [Syncthing](https://syncthing.net/) that uses a shared folder as a transport layer for small peer-to-peer apps. Everything runs over Syncthing's normal file sync — no central server, no custom backend, no extra daemon to maintain.
 
-## 🚀 Key Features
+The app uses the **LinkThing** convention internally: messages, profiles, acknowledgments, and app state are plain files dropped into the shared `EtherMesh` folder (`ethermesh-default-folder`).
 
-- **Full P2P Integration**: Manage folders, devices, and synchronization settings through a native Android interface or the built-in Web UI.
-- **Smart Run Conditions**: Automated sync based on Wi-Fi SSIDs, charging status, battery levels, or custom schedules.
-- **Modern UI**: Built with Jetpack Compose for a fluid and responsive experience.
-- **NFC Identity Sharing**: Quickly pair devices by tapping phones together using NFC (Near Field Communication).
-- **Sovereign Operation**: Sync files and communicate across your devices without requiring special permissions or centralized cloud storage.
-- **Battery Efficient**: Fine-grained control over when the synchronization engine is active.
+## What's in the app
 
-## 🧪 The "LinkThing" Protocol
+- **Syncthing core**: Manage folders, devices, run conditions (Wi-Fi SSID, battery, charging, schedules), and open the bundled Web UI when needed.
+- **Mesh chat & encrypted mail**: Global chat across connected peers plus direct encrypted messages, replies, attachments, audio clips, and delivery acks.
+- **File vault**: Browse shared files separately from internal protocol files, with a built-in text/markdown editor.
+- **Calendar & Chess**: Basic offline-first `.cal` events and `.chess` game state synced as files.
+- **Pairing & discovery**: QR code and NFC pairing, Syncthing local discovery, and UDP unicast probes for Android Wi-Fi hotspots where multicast is often dropped.
+- **Network view & graph**: See active contacts, nodes still syncing metadata, and always-on infrastructure relays.
 
-EtherMesh turns synchronization into a distributed database and message bus. Inspired by the **Unix philosophy**, the LinkThing protocol operates on the principle that **"Everything is a File."**
+## Folder layout (LinkThing)
 
-Instead of relying on real-time sockets or centralized servers, EtherMesh uses an eventual consistency model to sync application state via carefully structured files in a dedicated synchronization folder.
+Inside the shared `EtherMesh` folder, protocol files follow simple naming rules:
 
-### 📜 File-Based Gossip
-EtherMesh uses a naming convention for files to manage state without a central database:
-- **Messages**: `{unix_timestamp}_{device_id}.msg` (Text content stored inside).
-- **Replies**: `{unix_timestamp}_{device_id}_{reply_timestamp}_{reply_device_id}.msg`.
-- **Acknowledgments**: `{timestamp}_{sender_id}_{receiver_id}.ack` (Used for delivery and read receipts).
-- **Network Topology**: `{node_a}_{node_b}.net` (Used for "Beacons" to discover and map the decentralized mesh).
+- `{timestamp}_{device_id}.msg` — global chat message
+- `{timestamp}_{device_id}_{reply_ts}_{reply_device_id}.msg` — reply
+- `{timestamp}_{sender_id}_{recipient_id}.mail` — encrypted direct message
+- `{timestamp}_{sender_id}_{receiver_id}.ack` — delivery receipt
+- `{node_a}_{node_b}.net` — mesh topology beacon
+- `.linkthing/peers/{device_id}.json` — EtherMesh presence record
 
-### 💬 Decentralized Chat
-A full-featured P2P chat is built directly into EtherMesh:
-- **Serverless**: Messages are gossiped across the mesh.
-- **Rich Media**: Supports attachments (images/files) and audio recordings.
-- **Reliable**: Acknowledgments (`.ack` files) ensure you know when a peer has received your message.
-- **Event-Driven**: Uses `FileObserver` for near-instant updates as soon as the underlying engine delivers a new file.
+## Using plain Syncthing nodes as relays
 
-### ♟️ Demo: Decentralized Chess
-Included in the app is a proof-of-concept **Chess game**:
-- **Global State Sync**: Uses a `.chess` state file to maintain board state across peers.
-- **State-Sync Transport**: Optimized with non-blocking I/O to handle concurrent file updates.
-- **Offline-First**: Make your move while offline; it will automatically sync to your opponent whenever you are both back online.
+You can add a vanilla Syncthing instance (VPS, NAS, Raspberry Pi) as an always-on storage/introducer node without installing anything extra on it.
 
-## 🛠 Technical Details
+The rule is simple: **if a device doesn't declare itself, it's treated as infrastructure.**
 
-- **Native Core**: Bundles the official Syncthing Go binary (v1.x+) compiled for Android architectures.
-- **LinkThing Transport**: Implemented via `LinkThingRepository` and `LinkThingChessTransport`, which monitor the local filesystem for changes synced from peers.
-- **Foreground Service**: Runs as a reliable Android Foreground Service (`SyncthingService`) with support for Android 14+ `dataSync` service types.
-- **Architecture**: Clean separation between the Go binary, the REST API communication layer, and the modern UI.
+- Each EtherMesh client writes its own immutable presence file at `.linkthing/peers/<DEVICE_ID>.json`:
 
-## 📦 Getting Started
+```json
+{
+  "schemaVersion": 1,
+  "deviceId": "AAAAAAA-BBBBBBB-CCCCCCC-DDDDDDD-EEEEEEE-FFFFFFF-GGGGGGG-HHHHHHH",
+  "displayName": "Mario Rossi",
+  "timestamp": 1735642800000,
+  "capabilities": ["chat", "mail", "vault", "calendar", "chess"],
+  "appVersion": "1.0.3",
+  "ext": {}
+}
+```
 
-1. **Install** the APK on two or more Android devices.
-2. **Setup**: Grant the necessary file permissions (All Files Access is recommended for seamless syncing).
-3. **Pair Devices**: Open the "Show My ID" QR code on one device and scan it with the other, or simply tap them together if they have NFC enabled.
-4. **Chat & Play**: Use the built-in Chat to communicate and start a Chess game to see EtherMesh in action.
+- A peer starts in `UNKNOWN` while its initial index sync runs.
+- Once the initial sync finishes with no presence file found (after a short warm-up window), it moves to `INFRASTRUCTURE`. It still relays and stores files, including when configured as *Untrusted* or *Introducer*, but it is hidden from contacts, online user counts, and app invites.
+- As soon as a valid `.linkthing/peers/<DEVICE_ID>.json` appears on disk, that peer is promoted immediately to `ACTIVE_PEER`.
 
-## 🤝 Contributing
+Because each device only writes its own file and only rewrites it when identity metadata changes, there are no write conflicts and minimal sync noise.
 
-This project is an exploration of decentralized application architectures. Contributions to the LinkThing framework, UI improvements, or new "LinkThing" application ideas are highly welcome.
+## Getting started
+
+1. Install the APK on two or more Android devices (or pair one with a regular Syncthing node).
+2. Finish the onboarding wizard to grant notification, location, camera, and battery-exemption permissions and generate your Syncthing keys.
+3. Open your QR code on one device and scan it from the other, or tap phones with NFC.
+4. Once devices connect and finish the initial sync, active EtherMesh peers appear under contacts while standard Syncthing nodes show up under the diagnostics relay section.
+
+## Building
+
+Open the project in Android Studio or run:
+
+```bash
+./gradlew :app:assembleDebug :app:testDebugUnitTest
+```
+
+The native Syncthing binary (`libsyncthingnative.so`) is bundled under `app/src/main/jniLibs`.
+
+## Contributing
+
+Issues and pull requests are welcome, whether for UI fixes, transport improvements, or new file-based apps on top of LinkThing.
 
 ---
-*Disclaimer: EtherMesh is an independent evolution of the syncthing-android community app, specifically exploring decentralized transport layers.*
+
+*EtherMesh is an independent fork of the syncthing-android community app.*

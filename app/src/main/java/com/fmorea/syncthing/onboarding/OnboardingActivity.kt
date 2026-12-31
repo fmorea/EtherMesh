@@ -49,6 +49,7 @@ data class OnboardingUiState(
     val hasCameraPermission: Boolean = false,
     val hasConfig: Boolean = false,
     val hasProfile: Boolean = false,
+    val localDeviceId: String = "",
     val isRunningOnTv: Boolean = false,
     val keyGenerationRunning: Boolean = false,
     val keyGenerationFailed: Boolean = false,
@@ -155,7 +156,8 @@ class OnboardingActivity : ThemedAppCompatActivity() {
         val haveNotificationPermission = haveNotificationPermission()
         val haveCameraPermission = haveCameraPermission()
         val haveConfig = checkForParseableConfig()
-        val hasProfile = isProfileComplete()
+        val initialLocalDeviceId = prefs.getString(Constants.PREF_LOCAL_DEVICE_ID, "") ?: ""
+        val hasProfile = isProfileComplete(initialLocalDeviceId)
 
         // On recreation (e.g. rotation) restore the entire previous UI state so nothing resets,
         // including the page set, which is decided once and must stay stable for the whole flow.
@@ -177,6 +179,7 @@ class OnboardingActivity : ThemedAppCompatActivity() {
             hasCameraPermission = haveCameraPermission,
             hasConfig = haveConfig,
             hasProfile = hasProfile,
+            localDeviceId = initialLocalDeviceId,
             isRunningOnTv = isRunningOnTv,
             // A key-generation coroutine cannot survive recreation, so never restore it as running.
             keyGenerationRunning = false,
@@ -198,9 +201,32 @@ class OnboardingActivity : ThemedAppCompatActivity() {
             hasCameraPermission = haveCameraPermission,
             hasConfig = haveConfig,
             hasProfile = hasProfile,
+            localDeviceId = initialLocalDeviceId,
             isRunningOnTv = isRunningOnTv,
             keyGenerationStatus = getString(R.string.web_gui_creating_key),
         )
+
+        // Recover PREF_LOCAL_DEVICE_ID if config.xml already exists from an interrupted run.
+        if (haveConfig && initialLocalDeviceId.isBlank()) {
+            lifecycleScope.launch {
+                val recoveredId = withContext(Dispatchers.IO) {
+                    try {
+                        val configXml = ConfigXml(this@OnboardingActivity)
+                        configXml.loadConfig()
+                        configXml.ensureLocalDeviceIdInPref()
+                    } catch (_: OpenConfigException) {
+                        ""
+                    }
+                }
+                if (recoveredId.isNotBlank()) {
+                    val profileDone = isProfileComplete(recoveredId)
+                    uiState = uiState.copy(
+                        localDeviceId = recoveredId,
+                        hasProfile = profileDone,
+                    )
+                }
+            }
+        }
 
         // If we landed on the key generation page without a finished config (e.g. its coroutine was
         // interrupted by recreation), (re)start generation as moveToPage would.
@@ -332,23 +358,24 @@ class OnboardingActivity : ThemedAppCompatActivity() {
         }
     }
 
-    private fun isProfileComplete(): Boolean {
-        val myId = prefs.getString(Constants.PREF_LOCAL_DEVICE_ID, "") ?: ""
-        if (myId.isBlank()) return false
+    private fun isProfileComplete(deviceId: String = prefs.getString(Constants.PREF_LOCAL_DEVICE_ID, "") ?: ""): Boolean {
+        if (deviceId.isBlank()) return false
         val rootDir = File(filesDir, Constants.LINKTHING_DIR_NAME)
-        if (!UserProfile.exists(myId, rootDir)) return false
-        val profile = UserProfile.load(myId, myId, rootDir)
+        if (!UserProfile.exists(deviceId, rootDir)) return false
+        val profile = UserProfile.load(deviceId, deviceId, rootDir)
         return profile.firstName.isNotBlank() || profile.lastName.isNotBlank()
     }
 
     private fun refreshPermissionState() {
+        val deviceId = prefs.getString(Constants.PREF_LOCAL_DEVICE_ID, "") ?: ""
         uiState = uiState.copy(
             hasIgnoreDozePermission = haveIgnoreDozePermission(),
             hasLocationPermission = haveLocationPermission(),
             hasNotificationPermission = haveNotificationPermission(),
             hasCameraPermission = haveCameraPermission(),
             hasConfig = checkForParseableConfig(),
-            hasProfile = isProfileComplete(),
+            localDeviceId = deviceId.ifBlank { uiState.localDeviceId },
+            hasProfile = isProfileComplete(deviceId),
         )
     }
 
@@ -464,10 +491,12 @@ class OnboardingActivity : ThemedAppCompatActivity() {
                 return@launch
             }
 
+            val generatedId = prefs.getString(Constants.PREF_LOCAL_DEVICE_ID, "") ?: ""
             uiState = uiState.copy(
                 keyGenerationRunning = false,
                 keyGenerationFailed = false,
                 hasConfig = true,
+                localDeviceId = generatedId,
                 keyGenerationStatus = getString(R.string.key_generation_success),
             )
         }

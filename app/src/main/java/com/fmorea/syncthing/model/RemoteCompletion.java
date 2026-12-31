@@ -232,6 +232,41 @@ public class RemoteCompletion {
     }
 
     /**
+     * Returns a copy of the cached completion info for a specific remote device and folder,
+     * or null if no entry exists.
+     */
+    public RemoteCompletionInfo getCompletionInfo(String deviceId, String folderId) {
+        synchronized (mDeviceFolderMapLock) {
+            if (!mDeviceFolderMap.containsKey(deviceId)) {
+                return null;
+            }
+            HashMap<String, RemoteCompletionInfo> folderMap = mDeviceFolderMap.get(deviceId).getValue();
+            if (folderMap == null || !folderMap.containsKey(folderId)) {
+                return null;
+            }
+            return deepCopy(folderMap.get(folderId), RemoteCompletionInfo.class);
+        }
+    }
+
+    /**
+     * Returns true only when an explicit REST response or FolderCompletion event has confirmed
+     * that the initial index exchange completed for the given device and folder.
+     */
+    public boolean hasCompletedInitialSync(String deviceId, String folderId) {
+        synchronized (mDeviceFolderMapLock) {
+            if (!mDeviceFolderMap.containsKey(deviceId)) {
+                return false;
+            }
+            HashMap<String, RemoteCompletionInfo> folderMap = mDeviceFolderMap.get(deviceId).getValue();
+            if (folderMap == null) {
+                return false;
+            }
+            RemoteCompletionInfo info = folderMap.get(folderId);
+            return info != null && info.indexSynced;
+        }
+    }
+
+    /**
      * Set completionInfo within the completion[deviceId][folderId] model.
      */
     public void setCompletionInfo(String deviceId, String folderId,

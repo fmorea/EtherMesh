@@ -131,9 +131,21 @@ public class Constants {
 
     public static final String LINKTHING_FOLDER_ID = "ethermesh-default-folder";
     public static final String LINKTHING_DIR_NAME = "EtherMesh";
+    public static final String LINKTHING_METADATA_DIR_NAME = ".linkthing";
+    public static final String LINKTHING_PEERS_DIR_NAME = "peers";
     public static final String LINKTHING_OUTBOX_NAME = "outbox";
     public static final String LINKTHING_MSG_EXT = ".msg";
     public static final String[] LINKTHING_BOOTSTRAP_IDS = {};
+
+    // Local broadcast emitted by EventProcessor for LinkThing peer classification state machine
+    public static final String ACTION_PEER_SYNC_STATE = "com.fmorea.syncthing.action.PEER_SYNC_STATE";
+    public static final String EXTRA_PEER_EVENT_TYPE = "event_type";
+    public static final String EXTRA_PEER_DEVICE_ID = "device_id";
+    public static final String EXTRA_PEER_FOLDER_ID = "folder_id";
+    public static final String EXTRA_PEER_COMPLETION = "completion";
+    public static final String EXTRA_PEER_NEED_BYTES = "need_bytes";
+    public static final String EXTRA_PEER_FOLDER_STATE = "folder_state";
+    public static final String EXTRA_PEER_ITEM_PATH = "item_path";
 
     public static boolean isBootstrapId(String deviceId) {
         if (deviceId == null) return false;

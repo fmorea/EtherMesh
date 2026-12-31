@@ -489,10 +489,62 @@ public class RestApi {
                     RemoteCompletionInfo remoteCompletionInfo = new RemoteCompletionInfo();
                     remoteCompletionInfo.completion = completionInfo.completion;
                     remoteCompletionInfo.needBytes = completionInfo.needBytes;
+                    remoteCompletionInfo.remoteState = completionInfo.remoteState != null ? completionInfo.remoteState : "unknown";
+                    remoteCompletionInfo.indexSynced = isInitialSyncComplete(completionInfo);
                     mRemoteCompletion.setCompletionInfo(device.deviceID, folder.id, remoteCompletionInfo);
                 }, error -> {});
             }
         }
+    }
+
+    private boolean isInitialSyncComplete(CompletionInfo completionInfo) {
+        if (completionInfo == null) {
+            return false;
+        }
+        String state = completionInfo.remoteState != null ? completionInfo.remoteState : "";
+        boolean stateKnown = !state.isEmpty() && !"unknown".equalsIgnoreCase(state);
+        return (stateKnown || completionInfo.sequence > 0)
+                && completionInfo.completion >= 100
+                && completionInfo.needBytes == 0;
+    }
+
+    /**
+     * Queries /rest/db/completion for a specific device/folder and updates the cache.
+     */
+    public void queryFolderCompletion(final String deviceId, final String folderId, final OnResultListener1<RemoteCompletionInfo> listener) {
+        if (TextUtils.isEmpty(deviceId) || TextUtils.isEmpty(folderId)) {
+            return;
+        }
+        new GetRequest(mContext,
+                mUrl,
+                GetRequest.URI_DB_COMPLETION,
+                mApiKey,
+                ImmutableMap.of(
+                        "device", deviceId,
+                        "folder", folderId
+                ),
+                result -> {
+                    if (TextUtils.isEmpty(result)) {
+                        return;
+                    }
+                    try {
+                        CompletionInfo completionInfo = mGson.fromJson(result, CompletionInfo.class);
+                        if (completionInfo == null) {
+                            return;
+                        }
+                        RemoteCompletionInfo remoteCompletionInfo = new RemoteCompletionInfo();
+                        remoteCompletionInfo.completion = completionInfo.completion;
+                        remoteCompletionInfo.needBytes = completionInfo.needBytes;
+                        remoteCompletionInfo.remoteState = completionInfo.remoteState != null ? completionInfo.remoteState : "unknown";
+                        remoteCompletionInfo.indexSynced = isInitialSyncComplete(completionInfo);
+                        mRemoteCompletion.setCompletionInfo(deviceId, folderId, remoteCompletionInfo);
+                        if (listener != null) {
+                            listener.onResult(remoteCompletionInfo);
+                        }
+                    } catch (Exception e) {
+                        Log.w(TAG, "queryFolderCompletion: Failed to parse result", e);
+                    }
+                }, error -> {});
     }
 
     /**
@@ -1046,6 +1098,18 @@ public class RestApi {
         return mRemoteCompletion.getDeviceNeedBytes(deviceId);
     }
 
+    public final RemoteCompletionInfo getRemoteFolderCompletionInfo(
+            final String deviceId,
+            final String folderId) {
+        return mRemoteCompletion.getCompletionInfo(deviceId, folderId);
+    }
+
+    public final boolean isRemoteDeviceIndexSynced(
+            final String deviceId,
+            final String folderId) {
+        return mRemoteCompletion.hasCompletedInitialSync(deviceId, folderId);
+    }
+
     public final Connection getTotalConnectionStatistic() {
         if (!mPreviousConnections.isPresent()) {
             return new Connection();
@@ -1309,6 +1373,8 @@ public class RestApi {
         } else {
             remoteCompletionInfo.completion = completion;
             remoteCompletionInfo.needBytes = needBytes;
+            remoteCompletionInfo.remoteState = "valid";
+            remoteCompletionInfo.indexSynced = (remoteCompletionInfo.completion >= 100 && remoteCompletionInfo.needBytes == 0);
         }
         mRemoteCompletion.setCompletionInfo(deviceId, folderId, remoteCompletionInfo);
         onTotalSyncCompletionChange();

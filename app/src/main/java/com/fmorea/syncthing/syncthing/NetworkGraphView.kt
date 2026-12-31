@@ -47,6 +47,7 @@ fun NetworkGraphView(
 ) {
     val meshEdges by viewModel.meshEdges.collectAsState()
     val friends by viewModel.friends.collectAsState()
+    val peerStatuses by viewModel.peerStatuses.collectAsState()
     val localDevice by viewModel.localDevice.collectAsState()
     val userProfile by viewModel.userProfile.collectAsState()
     val friendProfiles by viewModel.friendProfiles.collectAsState()
@@ -248,14 +249,20 @@ fun NetworkGraphView(
             // Draw Nodes
             nodes.forEach { node ->
                 val device = getDevice(node.id)
+                val isMe = node.id == localDevice?.deviceID
                 val isOnline = (device?.numConnections ?: 0) > 0
                 val isBootstrap = Constants.isBootstrapId(node.id)
-                val isIntroducer = device?.introducer == true || isBootstrap
+                val role = if (isMe) PeerRole.ACTIVE_PEER else (peerStatuses[node.id]?.role ?: PeerRole.UNKNOWN)
+                val isInfra = isBootstrap || role == PeerRole.INFRASTRUCTURE
+                val isIntroducer = device?.introducer == true || isInfra
                 val baseRadius = if (isBootstrap) 40f else if (isIntroducer) 30f else 20f
                 val outerRadius = baseRadius + 5f
 
                 val color = when {
-                    node.id == localDevice?.deviceID || isOnline -> Color(0xFF4CAF50) // Me or Online are green
+                    isMe -> Color(0xFF4CAF50)
+                    isInfra -> if (isOnline) Color(0xFF5C6BC0) else Color(0xFF78909C)
+                    role == PeerRole.UNKNOWN -> Color(0xFFFFA726)
+                    isOnline -> Color(0xFF4CAF50)
                     else -> secondaryColor
                 }
                 
@@ -265,7 +272,7 @@ fun NetworkGraphView(
                     center = node.position
                 )
                 
-                if (isBootstrap) {
+                if (isInfra) {
                     drawCircle(
                         color = color,
                         radius = outerRadius + 5f,
@@ -281,7 +288,12 @@ fun NetworkGraphView(
                     style = Stroke(width = 2f)
                 )
 
-                val displayLabel = if (isBootstrap) "BOOTSTRAPPER" else node.label
+                val displayLabel = when {
+                    isBootstrap -> "BOOTSTRAPPER"
+                    role == PeerRole.INFRASTRUCTURE -> "${node.label} (RELAY)"
+                    role == PeerRole.UNKNOWN && !isMe -> "${node.label} (...)"
+                    else -> node.label
+                }
                 val textLayoutResult = textMeasurer.measure(displayLabel, labelStyle)
                 drawText(
                     textLayoutResult,

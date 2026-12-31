@@ -33,7 +33,9 @@ fun ProfilePhotoPage(
 ) {
     val context = LocalContext.current
     val prefs = remember { PreferenceManager.getDefaultSharedPreferences(context) }
-    val myId = remember(uiState.hasConfig) { prefs.getString(Constants.PREF_LOCAL_DEVICE_ID, "") ?: "" }
+    val myId = remember(uiState.hasConfig, uiState.localDeviceId) {
+        uiState.localDeviceId.ifBlank { prefs.getString(Constants.PREF_LOCAL_DEVICE_ID, "") ?: "" }
+    }
     val rootDir = remember { File(context.filesDir, Constants.LINKTHING_DIR_NAME) }
     
     var hasPhoto by remember { mutableStateOf(false) }
@@ -68,22 +70,24 @@ fun ProfilePhotoPage(
             imageFile = croppingImageFile!!,
             onCropDone = { croppedFile ->
                 try {
-                    val timestamp = System.currentTimeMillis()
-                    val destFile = File(rootDir, "${myId}_${myId}_$timestamp.jpg")
-                    
-                    // Clean up old photos
-                    rootDir.listFiles { _, name -> 
-                        name.startsWith("${myId}_") && 
-                        (name.endsWith(".jpg") || name.endsWith(".jpeg") || name.endsWith(".png") || name.endsWith(".webp"))
-                    }?.forEach { it.delete() }
+                    if (myId.isNotBlank()) {
+                        val timestamp = System.currentTimeMillis()
+                        val destFile = File(rootDir, "${myId}_${myId}_$timestamp.jpg")
 
-                    croppedFile.inputStream().use { input ->
-                        destFile.outputStream().use { output -> input.copyTo(output) }
+                        // Clean up old photos
+                        rootDir.listFiles { _, name ->
+                            name.startsWith("${myId}_") &&
+                            (name.endsWith(".jpg") || name.endsWith(".jpeg") || name.endsWith(".png") || name.endsWith(".webp"))
+                        }?.forEach { it.delete() }
+
+                        croppedFile.inputStream().use { input ->
+                            destFile.outputStream().use { output -> input.copyTo(output) }
+                        }
+                        hasPhoto = true
+                        photoUpdateKey++
                     }
-                    hasPhoto = true
-                    photoUpdateKey++
                     croppingImageFile = null
-                    croppedFile.delete() 
+                    croppedFile.delete()
                 } catch (e: Exception) {
                     croppingImageFile = null
                 }

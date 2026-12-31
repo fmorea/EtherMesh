@@ -66,6 +66,8 @@ fun FileVaultScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val friends by viewModel.friends.collectAsStateWithLifecycle()
+    val activePeers by viewModel.activePeers.collectAsStateWithLifecycle()
+    val infrastructureNodes by viewModel.infrastructureNodes.collectAsStateWithLifecycle()
     var viewMode by remember { 
         mutableStateOf(FileViewMode.valueOf(viewModel.vaultViewMode)) 
     }
@@ -1066,22 +1068,31 @@ fun FileVaultScreen(
     }
 
     if (showConnectedDialog) {
-        val connectedFriends = friends.filter { it.numConnections > 0 }
+        val connectedPeers = activePeers.filter { (it.numConnections ?: 0) > 0 }
+        val connectedInfraCount = infrastructureNodes.count { (it.numConnections ?: 0) > 0 }
         AlertDialog(
             onDismissRequest = { showConnectedDialog = false },
             title = { Text(stringResource(R.string.online_users)) },
             text = {
                 Column {
-                    if (connectedFriends.isEmpty()) {
+                    if (connectedPeers.isEmpty()) {
                         Text(stringResource(R.string.no_users_online), color = MaterialTheme.colorScheme.outline)
                     } else {
-                        connectedFriends.forEach { friend ->
+                        connectedPeers.forEach { friend ->
                             ListItem(
                                 headlineContent = { Text(friend.getDisplayName()) },
                                 leadingContent = { Icon(Icons.Default.AccountCircle, null, tint = MaterialTheme.colorScheme.primary) },
                                 supportingContent = { Text("${stringResource(R.string.connected)} • ${friend.deviceID.take(8)}") }
                             )
                         }
+                    }
+                    if (connectedInfraCount > 0) {
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Text(
+                            "+ $connectedInfraCount nodi infrastruttura/relay online",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
                     }
                 }
             },
